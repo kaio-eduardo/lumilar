@@ -9,7 +9,7 @@ from config import (
     MEDIUM_LIMIT_KWH,
     MIN_APPLIANCE_SIZE,
     MIN_ROOM_SIZE,
-    DEVICE_HOLD_SECONDS,
+    DEFAULT_ROOM_COLOR,
     ROOM_GAP,
     ROOM_BOUNDARY_PADDING,
     WALK_EYE_HEIGHT,
@@ -23,6 +23,7 @@ from data import (
     fetch_room_totals,
     fetch_rooms,
     monthly_kwh,
+    update_room_color,
     update_appliance_layout,
     update_appliance_usage,
     update_room_layout,
@@ -59,6 +60,7 @@ def build_visualization_data() -> list[dict]:
             "z": room_layouts[item["room_id"]]["z"],
             "width": room_layouts[item["room_id"]]["width"],
             "depth": room_layouts[item["room_id"]]["depth"],
+            "color": room_layouts[item["room_id"]].get("color", DEFAULT_ROOM_COLOR),
         }
         for item in totals
     ]
@@ -117,7 +119,7 @@ def run_3d_view() -> None:
         color=color.rgb32(245, 247, 250),
     )
     info = Text(
-        text="Modo passeio: W/A/S/D andam, setas giram, Tab entra na edicao.",
+        text="Modo passeio: mouse olha, W/A/S/D andam, Tab entra na edicao.",
         position=(-0.84, 0.40),
         scale=0.78,
         color=color.rgb32(216, 225, 236),
@@ -140,11 +142,34 @@ def run_3d_view() -> None:
         return
 
     max_kwh = max(item["monthly_kwh"] for item in data) or 1
+    all_appliance_items = [
+        appliance
+        for room in data
+        for appliance in room["appliance_items"]
+    ]
+    max_device_kwh = max(
+        (appliance["monthly_kwh"] for appliance in all_appliance_items),
+        default=1,
+    ) or 1
     normalized = np.interp(
         [item["monthly_kwh"] for item in data],
         [0, max_kwh],
         [0.35, 5.5],
     )
+    room_color_palette = (
+        DEFAULT_ROOM_COLOR,
+        "#b8d6c0",
+        "#d8c9a5",
+        "#d6b7bd",
+        "#b9c6e3",
+        "#c9bddb",
+        "#b7d9dc",
+    )
+    walk_mouse_sensitivity = 70.0
+
+    def hex_to_rgb(value: str) -> tuple[int, int, int]:
+        value = value if value and value.startswith("#") and len(value) == 7 else DEFAULT_ROOM_COLOR
+        return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
 
     def rooms_overlap(first: dict, second: dict, padding: float = ROOM_GAP) -> bool:
         return (
@@ -214,12 +239,14 @@ def run_3d_view() -> None:
         "angle": 0.0,
         "distance": max(12.0, max(scene_width, scene_depth) * 1.4),
         "height": max(7.0, max(scene_width, scene_depth) * 0.55),
+        "edit_x": center_x,
+        "edit_z": center_z,
         "walk_x": center_x,
         "walk_z": scene_bounds["min_z"] + 0.5,
         "heading": 0.0,
+        "pitch": 0.0,
     }
     selected = {"kind": "room", "view": None}
-    device_hold = {"view": None, "elapsed": 0.0, "dragging": False}
     room_views = []
     appliance_views = []
 
@@ -250,11 +277,11 @@ def run_3d_view() -> None:
         camera.orthographic = True
         camera.fov = max(scene_frame["width"], scene_frame["depth"]) * 1.25
         camera.position = (
-            scene_frame["center_x"],
+            camera_state["edit_x"],
             max(12.0, max(scene_frame["width"], scene_frame["depth"]) * 1.25),
-            scene_frame["center_z"],
+            camera_state["edit_z"],
         )
-        camera.look_at((scene_frame["center_x"], 0.7, scene_frame["center_z"]))
+        camera.rotation = (90, 0, 0)
 
     def aim_walk_camera() -> None:
         camera.orthographic = False
@@ -264,7 +291,7 @@ def run_3d_view() -> None:
             WALK_EYE_HEIGHT,
             camera_state["walk_z"],
         )
-        camera.rotation = (0, camera_state["heading"], 0)
+        camera.rotation = (camera_state["pitch"], camera_state["heading"], 0)
 
     def aim_camera() -> None:
         if camera_state["mode"] == "edit":
@@ -293,6 +320,44 @@ def run_3d_view() -> None:
             min(255, blue + value),
         )
 
+    def room_floor_color(room: dict):
+        return color.rgb32(*hex_to_rgb(room.get("color", DEFAULT_ROOM_COLOR)))
+
+    def chart_footprint(appliance: dict) -> tuple[float, float]:
+        return (
+            max(0.1, appliance["size"]),
+            max(0.1, appliance["size"]),
+        )
+
+    def device_chart_height(appliance: dict) -> float:
+        return float(
+            np.interp(
+                [appliance["monthly_kwh"]],
+                [0, max_device_kwh],
+                [0.35, 3.8],
+            )[0]
+        )
+
+    def room_name_scale(room: dict) -> float:
+        longest = max((len(part) for part in room["room_name"].split()), default=1)
+        fit_by_width = room["width"] / max(1.6, longest * 0.28)
+        fit_by_depth = room["depth"] * 0.48
+        return max(0.65, min(1.75, fit_by_width, fit_by_depth))
+
+    def appliance_name_scale(appliance: dict) -> float:
+        longest = max((len(part) for part in appliance["name"].split()), default=1)
+        fit_by_size = appliance["size"] * 1.35
+        fit_by_text = 5.4 / max(5.0, longest)
+        return max(0.46, min(0.92, fit_by_size, fit_by_text))
+
+    def room_label_scale(room: dict) -> float:
+        multiplier = 1.45 if camera_state["mode"] == "edit" else 1.0
+        return room_name_scale(room) * multiplier
+
+    def appliance_label_scale(appliance: dict) -> float:
+        multiplier = 1.6 if camera_state["mode"] == "edit" else 1.0
+        return appliance_name_scale(appliance) * multiplier
+
     def select_room(item: dict) -> None:
         appliance_lines = item["appliances"] or ["Sem eletrodomesticos cadastrados."]
         selected["kind"] = "room"
@@ -303,6 +368,7 @@ def run_3d_view() -> None:
             f"Nivel: {consumption_color_name(item['monthly_kwh'])}\n"
             f"Pos: X {item['x']:.2f}, Z {item['z']:.2f}\n"
             f"Tamanho: {item['width']:.2f} x {item['depth']:.2f}\n\n"
+            f"Cor: {item.get('color', DEFAULT_ROOM_COLOR)}\n\n"
             + "\n".join(appliance_lines[:8])
         )
 
@@ -347,7 +413,7 @@ def run_3d_view() -> None:
 
     def room_overlap_area(room: dict) -> float:
         left, right, back, front = room_edges(room)
-        padding = ROOM_GAP
+        padding = 0.0
         total = 0.0
         for other in data:
             if other["room_id"] == room["room_id"]:
@@ -358,6 +424,94 @@ def run_3d_view() -> None:
             if overlap_width > 0 and overlap_depth > 0:
                 total += overlap_width * overlap_depth
         return total
+
+    def room_layout_overlaps(
+        room: dict, x: float, z: float, width: float, depth: float, padding: float = 0.0
+    ) -> bool:
+        left = x - width / 2
+        right = x + width / 2
+        back = z - depth / 2
+        front = z + depth / 2
+        for other in data:
+            if other["room_id"] == room["room_id"]:
+                continue
+            other_left, other_right, other_back, other_front = room_edges(other)
+            if (
+                left < other_right + padding
+                and right > other_left - padding
+                and back < other_front + padding
+                and front > other_back - padding
+            ):
+                return True
+        return False
+
+    def clamp_room_move(
+        room: dict, requested_x: float, requested_z: float, previous_state
+    ) -> tuple[float, float]:
+        previous_x, previous_z, width, depth = previous_state
+        travel_distance = math.hypot(requested_x - previous_x, requested_z - previous_z)
+        steps = max(8, min(96, int(travel_distance / 0.08) + 1))
+        hit_t = None
+        for step in range(1, steps + 1):
+            t = step / steps
+            test_x = previous_x + (requested_x - previous_x) * t
+            test_z = previous_z + (requested_z - previous_z) * t
+            if room_layout_overlaps(room, test_x, test_z, width, depth):
+                hit_t = t
+                break
+        if hit_t is None:
+            return (requested_x, requested_z)
+
+        low = 0.0
+        high = hit_t
+        for _ in range(16):
+            mid = (low + high) / 2
+            test_x = previous_x + (requested_x - previous_x) * mid
+            test_z = previous_z + (requested_z - previous_z) * mid
+            if room_layout_overlaps(room, test_x, test_z, width, depth):
+                high = mid
+            else:
+                low = mid
+        return (
+            previous_x + (requested_x - previous_x) * low,
+            previous_z + (requested_z - previous_z) * low,
+        )
+
+    def clamp_room_resize(
+        room: dict,
+        anchor_x: float,
+        anchor_z: float,
+        requested_width: float,
+        requested_depth: float,
+        previous_state,
+    ) -> tuple[float, float]:
+        requested_width = max(MIN_ROOM_SIZE, requested_width)
+        requested_depth = max(MIN_ROOM_SIZE, requested_depth)
+        requested_x = anchor_x + requested_width / 2
+        requested_z = anchor_z + requested_depth / 2
+        if not room_layout_overlaps(
+            room, requested_x, requested_z, requested_width, requested_depth
+        ):
+            return (requested_width, requested_depth)
+
+        previous_width = previous_state[2]
+        previous_depth = previous_state[3]
+        low = 0.0
+        high = 1.0
+        for _ in range(16):
+            mid = (low + high) / 2
+            test_width = previous_width + (requested_width - previous_width) * mid
+            test_depth = previous_depth + (requested_depth - previous_depth) * mid
+            test_x = anchor_x + test_width / 2
+            test_z = anchor_z + test_depth / 2
+            if room_layout_overlaps(room, test_x, test_z, test_width, test_depth):
+                high = mid
+            else:
+                low = mid
+        return (
+            previous_width + (requested_width - previous_width) * low,
+            previous_depth + (requested_depth - previous_depth) * low,
+        )
 
     def update_base_from_rooms() -> None:
         min_room_x = min(room["x"] - room["width"] / 2 for room in data)
@@ -436,6 +590,40 @@ def run_3d_view() -> None:
         appliance = view["data"]
         update_appliance_layout(appliance["id"], appliance["x"], appliance["z"], appliance["size"])
 
+    def apply_room_color(view: dict) -> None:
+        floor = view["floor"]
+        floor.default_color = room_floor_color(view["data"])
+        floor.hover_color = brighten(floor.default_color)
+        floor.color = floor.default_color
+
+    def selected_room_view() -> dict | None:
+        selected_item = selected["view"]
+        if selected["kind"] == "appliance" and selected_item:
+            room_id = selected_item["room_id"]
+        elif selected["kind"] == "room" and selected_item:
+            room_id = selected_item["room_id"]
+        else:
+            return None
+        return next(
+            (view for view in room_views if view["data"]["room_id"] == room_id),
+            None,
+        )
+
+    def cycle_selected_room_color() -> None:
+        view = selected_room_view()
+        if not view:
+            return
+        room = view["data"]
+        current = room.get("color", DEFAULT_ROOM_COLOR)
+        try:
+            index = room_color_palette.index(current)
+        except ValueError:
+            index = -1
+        room["color"] = room_color_palette[(index + 1) % len(room_color_palette)]
+        update_room_color(room["room_id"], room["color"])
+        apply_room_color(view)
+        select_room(room)
+
     def sync_appliance_view(view: dict) -> None:
         room = view["room"]
         appliance = view["data"]
@@ -451,7 +639,21 @@ def run_3d_view() -> None:
         entity.position = (world_x, 0.20, world_z)
         entity.scale = (size, 0.38, size)
         view["handle"].position = (world_x + size / 2, 0.48, world_z + size / 2)
-        view["label"].position = (world_x, 0.68, world_z)
+        chart_width, chart_depth = chart_footprint(appliance)
+        chart_base_y = 0.52 + size * 0.25
+        for bar in view["bars"]:
+            bar.x = world_x
+            bar.z = world_z
+            bar.y = chart_base_y + bar.target_y
+            bar.scale_x = chart_width
+            bar.scale_z = chart_depth
+        view["kwh_label"].position = (
+            world_x,
+            chart_base_y + view["height"] + 0.34,
+            world_z,
+        )
+        view["label"].position = (world_x, chart_base_y + view["height"] + 0.70, world_z)
+        view["label"].scale = appliance_label_scale(appliance)
 
     def sync_room_view(view: dict) -> None:
         room = view["data"]
@@ -464,35 +666,32 @@ def run_3d_view() -> None:
             room["z"] + room["depth"] / 2,
         )
         view["room_label"].position = (room["x"], 0.12, room["z"])
-        view["room_label"].scale = max(
-            0.75, min(1.2, min(room["width"], room["depth"]) * 0.25)
-        )
+        view["room_label"].scale = room_label_scale(room)
         view["top_label"].position = (room["x"], view["height"] + 0.45, room["z"])
         view["kwh_label"].position = (room["x"], view["height"] + 0.12, room["z"])
-        for bar in view["bars"]:
-            bar.x = room["x"]
-            bar.z = room["z"]
-            bar.scale_x = min(0.95, max(0.45, room["width"] * 0.24))
-            bar.scale_z = bar.scale_x
         for appliance_view in view["appliance_views"]:
             sync_appliance_view(appliance_view)
         update_base_from_rooms()
 
-    def set_room_chart_collapsed(view: dict, collapsed: bool) -> None:
-        for index, bar in enumerate(view["bars"]):
-            bar.enabled = not collapsed or index == 0
-        view["top_label"].enabled = not collapsed
-        view["kwh_label"].enabled = not collapsed
+    def set_room_chart_visible(view: dict, visible: bool) -> None:
+        view["top_label"].enabled = False
+        view["kwh_label"].enabled = False
+
+    def set_appliance_chart_visible(view: dict, visible: bool) -> None:
+        for bar in view["bars"]:
+            bar.enabled = visible
+        view["kwh_label"].enabled = visible
 
     def restore_all_charts() -> None:
         for room_view in room_views:
-            set_room_chart_collapsed(room_view, False)
+            set_room_chart_visible(room_view, camera_state["mode"] != "edit")
+        for appliance_view in appliance_views:
+            set_appliance_chart_visible(appliance_view, camera_state["mode"] != "edit")
 
     def move_room_from_floor(view: dict) -> None:
         room = view["data"]
         floor = view["floor"]
-        room["x"] = floor.x
-        room["z"] = floor.z
+        room["x"], room["z"] = clamp_room_move(room, floor.x, floor.z, view["last_good"])
         if room_overlaps_other(room):
             restore_room_state(room, view["last_good"])
         else:
@@ -510,8 +709,14 @@ def run_3d_view() -> None:
                 room["z"] - room["depth"] / 2,
             )
         opposite_x, opposite_z = view["resize_anchor"]
-        width = max(MIN_ROOM_SIZE, handle.x - opposite_x)
-        depth = max(MIN_ROOM_SIZE, handle.z - opposite_z)
+        width, depth = clamp_room_resize(
+            room,
+            opposite_x,
+            opposite_z,
+            handle.x - opposite_x,
+            handle.z - opposite_z,
+            view["last_good"],
+        )
         room["x"] = opposite_x + width / 2
         room["z"] = opposite_z + depth / 2
         room["width"] = width
@@ -549,11 +754,38 @@ def run_3d_view() -> None:
         sync_appliance_view(view)
         refresh_selected_detail()
 
+    def refresh_appliance_chart(view: dict) -> None:
+        appliance = view["data"]
+        target_height = device_chart_height(appliance)
+        view["height"] = target_height
+        segment_count = max(1, len(view["bars"]))
+        segment_gap = 0.025
+        segment_height = max(
+            0.06, (target_height - segment_gap * (segment_count - 1)) / segment_count
+        )
+        for segment, bar in enumerate(view["bars"]):
+            bar.target_height = segment_height
+            bar.target_y = (segment + 0.5) * (segment_height + segment_gap)
+            bar.scale_y = segment_height
+        view["kwh_label"].text = f"{appliance['monthly_kwh']:.1f} kWh"
+        sync_appliance_view(view)
+
+    def sync_after_draggable_update(entity, callback, view: dict) -> None:
+        draggable_update = entity.update
+
+        def update_entity() -> None:
+            draggable_update()
+            if entity.dragging:
+                callback(view)
+
+        entity.update = update_entity
+
     def make_appliance_view(appliance: dict, room: dict) -> dict:
         world_x = room["x"] + appliance["x"]
         world_z = room["z"] + appliance["z"]
         usage_ratio = 0 if max_kwh == 0 else appliance["monthly_kwh"] / max_kwh
         device_color = heat_color(usage_ratio)
+        target_height = device_chart_height(appliance)
         entity = Draggable(
             model="cube",
             position=(world_x, 0.20, world_z),
@@ -570,7 +802,6 @@ def run_3d_view() -> None:
         entity.edit_type = "appliance"
         entity.appliance_data = appliance
         entity.room_data = room
-        entity.input = lambda _key: None
         handle = Draggable(
             model="cube",
             position=(world_x + appliance["size"] / 2, 0.48, world_z + appliance["size"] / 2),
@@ -587,13 +818,55 @@ def run_3d_view() -> None:
         handle.edit_type = "appliance_size"
         handle.appliance_data = appliance
         handle.room_data = room
+        chart_width, chart_depth = chart_footprint(appliance)
+        segment_count = 7
+        segment_gap = 0.025
+        segment_height = max(
+            0.06, (target_height - segment_gap * (segment_count - 1)) / segment_count
+        )
+        appliance_bars = []
+        for segment in range(segment_count):
+            segment_ratio = segment / max(1, segment_count - 1)
+            heat = min(1.0, usage_ratio * 0.65 + segment_ratio * 0.35)
+            segment_color = heat_color(heat)
+            segment_y = (segment + 0.5) * (segment_height + segment_gap)
+            bar = Entity(
+                model="cube",
+                position=(world_x, 0.52 + appliance["size"] * 0.25 + segment_y, world_z),
+                scale=(chart_width, segment_height, chart_depth),
+                color=segment_color,
+                collider="box",
+                parent=scene,
+            )
+            bar.target_height = segment_height
+            bar.target_y = segment_y
+            bar.default_color = segment_color
+            bar.hover_color = brighten(segment_color)
+            bar.pressed_color = color.rgb32(255, 255, 255)
+            bar.room_data = room
+            bar.appliance_data = appliance
+            bars.append(bar)
+            appliance_bars.append(bar)
+        kwh_label = Text(
+            text=f"{appliance['monthly_kwh']:.1f} kWh",
+            position=(world_x, 0.52 + appliance["size"] * 0.25 + target_height + 0.34, world_z),
+            origin=(0, 0),
+            scale=0.58,
+            color=color.rgb32(226, 235, 246),
+            billboard=True,
+            always_on_top=True,
+            render_queue=2,
+            parent=scene,
+        )
         label = Text(
             text=appliance["name"],
-            position=(world_x, 0.68, world_z),
+            position=(world_x, 0.52 + appliance["size"] * 0.25 + target_height + 0.70, world_z),
             origin=(0, 0),
-            scale=0.42,
+            scale=appliance_label_scale(appliance),
             color=color.rgb32(245, 247, 250),
             billboard=True,
+            always_on_top=True,
+            render_queue=2,
             parent=scene,
         )
         view = {
@@ -602,11 +875,16 @@ def run_3d_view() -> None:
             "entity": entity,
             "handle": handle,
             "label": label,
+            "kwh_label": kwh_label,
+            "bars": appliance_bars,
+            "height": target_height,
         }
         entity.appliance_view = view
         handle.appliance_view = view
         entity.drop = lambda view=view: save_appliance_view(view)
         handle.drop = lambda view=view: save_appliance_view(view)
+        sync_after_draggable_update(entity, move_appliance_from_entity, view)
+        sync_after_draggable_update(handle, resize_appliance_from_handle, view)
         appliance_views.append(view)
         return view
 
@@ -621,7 +899,7 @@ def run_3d_view() -> None:
             model="cube",
             position=(x, -0.05, z),
             scale=(room_width, 0.1, room_depth),
-            color=color.rgb32(196, 210, 226),
+            color=room_floor_color(item),
             collider="box",
             parent=scene,
             plane_direction=(0, 1, 0),
@@ -630,43 +908,17 @@ def run_3d_view() -> None:
         )
         floor.room_data = item
         floor.edit_type = "room"
-        floor.default_color = color.rgb32(196, 210, 226)
-        floor.hover_color = color.rgb32(219, 231, 245)
+        floor.default_color = room_floor_color(item)
+        floor.hover_color = brighten(floor.default_color)
 
-        bar_width = min(0.95, max(0.45, room_width * 0.24))
-        segment_count = 9
-        segment_gap = 0.035
-        segment_height = max(0.08, (target_height - segment_gap * (segment_count - 1)) / segment_count)
-        usage_ratio = 0 if max_kwh == 0 else item["monthly_kwh"] / max_kwh
         room_bars = []
-        for segment in range(segment_count):
-            segment_ratio = segment / max(1, segment_count - 1)
-            heat = min(1.0, usage_ratio * 0.65 + segment_ratio * 0.35)
-            segment_color = heat_color(heat)
-            segment_y = (segment + 0.5) * (segment_height + segment_gap)
-            bar = Entity(
-                model="cube",
-                position=(x, 0.05, z),
-                scale=(bar_width, 0.05, bar_width),
-                color=segment_color,
-                collider="box",
-                parent=scene,
-            )
-            bar.target_height = segment_height
-            bar.target_y = segment_y
-            bar.default_color = segment_color
-            bar.hover_color = brighten(segment_color)
-            bar.pressed_color = color.rgb32(255, 255, 255)
-            bar.room_data = item
-            bars.append(bar)
-            room_bars.append(bar)
 
         room_label = Text(
             text=item["room_name"],
             position=(x, 0.12, z),
             rotation=(90, 0, 0),
             origin=(0, 0),
-            scale=max(0.75, min(1.2, min(room_width, room_depth) * 0.25)),
+            scale=room_label_scale(item),
             color=color.rgb32(22, 32, 44),
             always_on_top=True,
             render_queue=1,
@@ -679,6 +931,7 @@ def run_3d_view() -> None:
             scale=0.72,
             color=color.rgb32(255, 255, 255),
             billboard=True,
+            enabled=False,
             parent=scene,
         )
         kwh_label = Text(
@@ -688,6 +941,7 @@ def run_3d_view() -> None:
             scale=0.62,
             color=color.rgb32(226, 235, 246),
             billboard=True,
+            enabled=False,
             parent=scene,
         )
         room_handle = Draggable(
@@ -721,54 +975,52 @@ def run_3d_view() -> None:
         }
         floor.drop = lambda view=view: save_room_view(view)
         room_handle.drop = lambda view=view: save_room_view(view)
+        sync_after_draggable_update(floor, move_room_from_floor, view)
+        sync_after_draggable_update(room_handle, resize_room_from_handle, view)
         view["appliance_views"] = [
             make_appliance_view(appliance, item) for appliance in item["appliance_items"]
         ]
         room_views.append(view)
 
     def animate_bars() -> None:
-        for index, bar in enumerate(bars):
-            bar.scale_y = 0.05
-            bar.y = 0.05
-            delay = index * 0.018
-            invoke(
-                bar.animate_scale_y,
-                bar.target_height,
-                duration=0.75,
-                curve=curve.out_expo,
-                delay=delay,
-            )
-            invoke(
-                bar.animate_y,
-                bar.target_y,
-                duration=0.75,
-                curve=curve.out_expo,
-                delay=delay,
-            )
+        index = 0
+        for view in appliance_views:
+            appliance = view["data"]
+            room = view["room"]
+            world_x = room["x"] + appliance["x"]
+            world_z = room["z"] + appliance["z"]
+            base_y = 0.52 + appliance["size"] * 0.25
+            for bar in view["bars"]:
+                bar.x = world_x
+                bar.z = world_z
+                bar.scale_y = 0.05
+                bar.y = base_y + 0.04
+                delay = index * 0.018
+                invoke(
+                    bar.animate_scale_y,
+                    bar.target_height,
+                    duration=0.75,
+                    curve=curve.out_expo,
+                    delay=delay,
+                )
+                invoke(
+                    bar.animate_y,
+                    base_y + bar.target_y,
+                    duration=0.75,
+                    curve=curve.out_expo,
+                    delay=delay,
+                )
+                index += 1
 
     def refresh_energy_visuals() -> None:
-        current_max = max((room["monthly_kwh"] for room in data), default=1) or 1
         for view in room_views:
             room = view["data"]
-            target_height = float(
-                np.interp([room["monthly_kwh"]], [0, current_max], [0.35, 5.5])[0]
-            )
-            view["height"] = target_height
-            segment_count = max(1, len(view["bars"]))
-            segment_gap = 0.035
-            segment_height = max(
-                0.08, (target_height - segment_gap * (segment_count - 1)) / segment_count
-            )
-            for segment, bar in enumerate(view["bars"]):
-                bar.target_height = segment_height
-                bar.target_y = (segment + 0.5) * (segment_height + segment_gap)
-                bar.scale_y = segment_height
-                bar.y = bar.target_y
             room["appliances"] = [
                 f"{item['data']['name']}: {item['data']['monthly_kwh']:.1f} kWh/mes"
                 for item in view["appliance_views"]
             ]
-            view["kwh_label"].text = f"{room['monthly_kwh']:.1f} kWh"
+            for appliance_view in view["appliance_views"]:
+                refresh_appliance_chart(appliance_view)
             sync_room_view(view)
 
     def adjust_selected_appliance_usage(power_delta: float = 0.0, hours_delta: float = 0.0) -> None:
@@ -793,73 +1045,43 @@ def run_3d_view() -> None:
         refresh_energy_visuals()
         select_appliance(appliance, room)
 
-    def start_device_hold(view: dict) -> None:
-        device_hold["view"] = view
-        device_hold["elapsed"] = 0.0
-        device_hold["dragging"] = False
-        select_appliance(view["data"], view["room"])
-
-    def start_device_drag() -> None:
-        view = device_hold["view"]
-        if not view or device_hold["dragging"]:
-            return
-        restore_all_charts()
-        room_view = next(
-            (item for item in room_views if item["data"]["room_id"] == view["room"]["room_id"]),
-            None,
-        )
-        if room_view:
-            set_room_chart_collapsed(room_view, True)
-        view["entity"].start_dragging()
-        device_hold["dragging"] = True
-
-    def finish_device_hold() -> None:
-        view = device_hold["view"]
-        if view and device_hold["dragging"]:
-            view["entity"].stop_dragging()
-            move_appliance_from_entity(view)
-            save_appliance_view(view)
-        restore_all_charts()
-        device_hold["view"] = None
-        device_hold["elapsed"] = 0.0
-        device_hold["dragging"] = False
-
     def any_dragging() -> bool:
         for view in room_views:
             if view["floor"].dragging or view["handle"].dragging:
                 return True
-        if device_hold["dragging"]:
-            return True
         return any(
-            view["handle"].dragging for view in appliance_views
+            view["entity"].dragging or view["handle"].dragging for view in appliance_views
         )
 
     def set_edit_enabled(enabled: bool) -> None:
         camera_state["mode"] = "edit" if enabled else "walk"
         info.text = (
-            "Modo edicao: arraste pisos/suportes; segure aparelho por 1s para mover; I/K watts, U/J horas; Tab volta."
+            "Modo edicao: WASD move camera; arraste pisos, suportes e aparelhos; C troca cor."
             if enabled
-            else "Modo passeio: W/A/S/D andam, setas giram, Tab entra na edicao."
+            else "Modo passeio: mouse olha, W/A/S/D andam, Tab entra na edicao."
         )
+        mouse.locked = not enabled
+        mouse.visible = enabled
         for bar in bars:
             bar.collision = False
         for view in room_views:
             view["floor"].collision = enabled
             view["handle"].enabled = enabled
             view["handle"].collision = enabled
+            set_room_chart_visible(view, not enabled)
+            sync_room_view(view)
         for view in appliance_views:
             view["entity"].collision = enabled
             view["handle"].enabled = enabled
             view["handle"].collision = enabled
-        if not enabled:
-            finish_device_hold()
+            set_appliance_chart_visible(view, not enabled)
         aim_camera()
 
     def input(key: str) -> None:
-        if key == "left mouse up" and device_hold["view"]:
-            finish_device_hold()
-        elif key == "tab" and not any_dragging():
+        if key == "tab" and not any_dragging():
             set_edit_enabled(camera_state["mode"] != "edit")
+        elif key == "c" and camera_state["mode"] == "edit":
+            cycle_selected_room_color()
         elif camera_state["mode"] == "walk":
             if key == "escape":
                 application.quit()
@@ -884,9 +1106,7 @@ def run_3d_view() -> None:
             selected_appliance = getattr(mouse.hovered_entity, "appliance_data", None)
             edit_type = getattr(mouse.hovered_entity, "edit_type", "")
             if edit_type == "appliance" and selected_appliance and selected_room:
-                view = getattr(mouse.hovered_entity, "appliance_view", None)
-                if view:
-                    start_device_hold(view)
+                select_appliance(selected_appliance, selected_room)
             elif edit_type.startswith("appliance") and selected_appliance and selected_room:
                 select_appliance(selected_appliance, selected_room)
             elif selected_room:
@@ -900,12 +1120,19 @@ def run_3d_view() -> None:
     def update() -> None:
         dragging = any_dragging()
         if camera_state["mode"] == "walk":
+            if mouse.locked:
+                camera_state["heading"] += mouse.velocity[0] * walk_mouse_sensitivity
+                camera_state["pitch"] = clamp_value(
+                    camera_state["pitch"] - mouse.velocity[1] * walk_mouse_sensitivity,
+                    -55.0,
+                    55.0,
+                )
             turn = held_keys["right arrow"] - held_keys["left arrow"]
             if turn:
                 camera_state["heading"] += turn * WALK_TURN_SPEED * time.dt
             forward = held_keys["w"] - held_keys["s"]
             strafe = held_keys["d"] - held_keys["a"]
-            if forward or strafe or turn:
+            if forward or strafe or turn or mouse.velocity[0] or mouse.velocity[1]:
                 heading = math.radians(camera_state["heading"])
                 next_x = camera_state["walk_x"]
                 next_z = camera_state["walk_z"]
@@ -922,36 +1149,14 @@ def run_3d_view() -> None:
                 aim_camera()
             return
 
-        if device_hold["view"] and mouse.left:
-            device_hold["elapsed"] += time.dt
-            if device_hold["elapsed"] >= DEVICE_HOLD_SECONDS:
-                start_device_drag()
-        elif device_hold["view"]:
-            finish_device_hold()
-
         if not dragging:
-            turn = held_keys["right arrow"] - held_keys["left arrow"]
-            turn += held_keys["d"] - held_keys["a"]
-            lift = held_keys["w"] - held_keys["s"]
-            if turn:
-                camera_state["angle"] += turn * 65 * time.dt
-            if lift:
-                camera_state["height"] = min(
-                    22.0, max(3.0, camera_state["height"] + lift * 7 * time.dt)
-                )
-            if turn or lift:
+            pan_x = held_keys["d"] - held_keys["a"]
+            pan_z = held_keys["w"] - held_keys["s"]
+            if pan_x or pan_z:
+                pan_speed = max(3.0, max(scene_frame["width"], scene_frame["depth"]) * 0.45)
+                camera_state["edit_x"] += pan_x * pan_speed * time.dt
+                camera_state["edit_z"] += pan_z * pan_speed * time.dt
                 aim_camera()
-
-        for view in room_views:
-            if view["floor"].dragging:
-                move_room_from_floor(view)
-            if view["handle"].dragging:
-                resize_room_from_handle(view)
-        for view in appliance_views:
-            if view["entity"].dragging:
-                move_appliance_from_entity(view)
-            if view["handle"].dragging:
-                resize_appliance_from_handle(view)
 
         hovered = mouse.hovered_entity
         for bar in bars:

@@ -8,6 +8,7 @@ from config import (
     DAYS_PER_MONTH,
     DB_PATH,
     DEFAULT_APPLIANCE_SIZE,
+    DEFAULT_ROOM_COLOR,
     DEFAULT_ROOM_DEPTH,
     DEFAULT_ROOM_SPACING,
     DEFAULT_ROOM_WIDTH,
@@ -60,6 +61,8 @@ def ensure_room_layout_columns(conn: sqlite3.Connection) -> None:
     for column in ("x", "z", "width", "depth"):
         if column not in existing_columns:
             conn.execute(f"ALTER TABLE rooms ADD COLUMN {column} REAL")
+    if "color" not in existing_columns:
+        conn.execute("ALTER TABLE rooms ADD COLUMN color TEXT")
 
 
 def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
@@ -82,12 +85,10 @@ def default_layout_for_index(index: int) -> tuple[float, float, float, float]:
 
 def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
-        "SELECT id, x, z, width, depth FROM rooms ORDER BY id"
+        "SELECT id, x, z, width, depth, color FROM rooms ORDER BY id"
     ).fetchall()
     for index, row in enumerate(rows):
-        room_id, x, z, width, depth = row
-        if None not in (x, z, width, depth):
-            continue
+        room_id = row[0]
         default_x, default_z, default_width, default_depth = default_layout_for_index(index)
         conn.execute(
             """
@@ -95,10 +96,18 @@ def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
             SET x = COALESCE(x, ?),
                 z = COALESCE(z, ?),
                 width = COALESCE(width, ?),
-                depth = COALESCE(depth, ?)
+                depth = COALESCE(depth, ?),
+                color = COALESCE(color, ?)
             WHERE id = ?
             """,
-            (default_x, default_z, default_width, default_depth, room_id),
+            (
+                default_x,
+                default_z,
+                default_width,
+                default_depth,
+                DEFAULT_ROOM_COLOR,
+                room_id,
+            ),
         )
 
 
@@ -165,10 +174,10 @@ def add_room(name: str) -> None:
             x, z, width, depth = default_layout_for_index(room_count)
             conn.execute(
                 """
-                INSERT INTO rooms (name, x, z, width, depth)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO rooms (name, x, z, width, depth, color)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (room_name, x, z, width, depth),
+                (room_name, x, z, width, depth, DEFAULT_ROOM_COLOR),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Este cômodo já está cadastrado.") from exc
@@ -189,6 +198,20 @@ def update_room_layout(
             WHERE id = ?
             """,
             (x, z, width, depth, room_id),
+        )
+
+
+def update_room_color(room_id: int, room_color: str) -> None:
+    if not room_color.startswith("#") or len(room_color) != 7:
+        raise ValueError("A cor deve estar no formato #RRGGBB.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE rooms
+            SET color = ?
+            WHERE id = ?
+            """,
+            (room_color, room_id),
         )
 
 
@@ -274,7 +297,7 @@ def fetch_rooms() -> list[dict]:
     with closing(get_connection()) as conn:
         rows = conn.execute(
             """
-            SELECT id, name, x, z, width, depth
+            SELECT id, name, x, z, width, depth, color
             FROM rooms
             ORDER BY name
             """
@@ -287,6 +310,7 @@ def fetch_rooms() -> list[dict]:
             "z": float(row[3]),
             "width": float(row[4]),
             "depth": float(row[5]),
+            "color": row[6] or DEFAULT_ROOM_COLOR,
         }
         for row in rows
     ]
