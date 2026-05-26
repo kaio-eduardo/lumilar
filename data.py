@@ -10,6 +10,11 @@ from config import (
     DEFAULT_APPLIANCE_SIZE,
     DEFAULT_APPLIANCE_HEIGHT,
     DEFAULT_MAIN_FLOOR_TEXTURE,
+    DEFAULT_TEXTURE_MODE,
+    DEFAULT_LIGHT_ENABLED,
+    DEFAULT_LIGHT_X,
+    DEFAULT_LIGHT_Y,
+    DEFAULT_LIGHT_Z,
     DEFAULT_ROOM_COLOR,
     DEFAULT_ROOM_DEPTH,
     DEFAULT_ROOM_SPACING,
@@ -71,6 +76,8 @@ def ensure_room_layout_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE rooms ADD COLUMN color TEXT")
     if "floor_texture" not in existing_columns:
         conn.execute("ALTER TABLE rooms ADD COLUMN floor_texture TEXT")
+    if "floor_texture_mode" not in existing_columns:
+        conn.execute("ALTER TABLE rooms ADD COLUMN floor_texture_mode TEXT")
 
 
 def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
@@ -90,6 +97,8 @@ def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE appliances ADD COLUMN color TEXT")
     if "side_texture" not in existing_columns:
         conn.execute("ALTER TABLE appliances ADD COLUMN side_texture TEXT")
+    if "side_texture_mode" not in existing_columns:
+        conn.execute("ALTER TABLE appliances ADD COLUMN side_texture_mode TEXT")
 
 
 def ensure_scene_settings(conn: sqlite3.Connection) -> None:
@@ -103,7 +112,12 @@ def ensure_scene_settings(conn: sqlite3.Connection) -> None:
     )
     defaults = {
         "main_floor_texture": DEFAULT_MAIN_FLOOR_TEXTURE,
+        "main_floor_texture_mode": DEFAULT_TEXTURE_MODE,
         "sky_color": DEFAULT_SKY_COLOR,
+        "light_enabled": DEFAULT_LIGHT_ENABLED,
+        "light_x": DEFAULT_LIGHT_X,
+        "light_y": DEFAULT_LIGHT_Y,
+        "light_z": DEFAULT_LIGHT_Z,
     }
     for key, value in defaults.items():
         conn.execute(
@@ -126,7 +140,7 @@ def default_layout_for_index(index: int) -> tuple[float, float, float, float]:
 
 def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
-        "SELECT id, x, z, width, depth, color, floor_texture FROM rooms ORDER BY id"
+        "SELECT id, x, z, width, depth, color, floor_texture, floor_texture_mode FROM rooms ORDER BY id"
     ).fetchall()
     for index, row in enumerate(rows):
         room_id = row[0]
@@ -139,7 +153,8 @@ def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
                 width = COALESCE(width, ?),
                 depth = COALESCE(depth, ?),
                 color = COALESCE(color, ?),
-                floor_texture = COALESCE(floor_texture, ?)
+                floor_texture = COALESCE(floor_texture, ?),
+                floor_texture_mode = COALESCE(floor_texture_mode, ?)
             WHERE id = ?
             """,
             (
@@ -149,6 +164,7 @@ def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
                 default_depth,
                 DEFAULT_ROOM_COLOR,
                 DEFAULT_ROOM_TEXTURE,
+                DEFAULT_TEXTURE_MODE,
                 room_id,
             ),
         )
@@ -292,10 +308,35 @@ def update_room_texture(room_id: int, floor_texture: str) -> None:
         )
 
 
+def validate_texture_mode(texture_mode: str) -> str:
+    texture_mode = (texture_mode or DEFAULT_TEXTURE_MODE).strip().lower()
+    if texture_mode not in {"repeat", "stretch"}:
+        raise ValueError("O modo da textura deve ser repeat ou stretch.")
+    return texture_mode
+
+
+def update_room_texture_mode(room_id: int, texture_mode: str) -> None:
+    texture_mode = validate_texture_mode(texture_mode)
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE rooms
+            SET floor_texture_mode = ?
+            WHERE id = ?
+            """,
+            (texture_mode, room_id),
+        )
+
+
 def fetch_scene_settings() -> dict[str, str]:
     defaults = {
         "main_floor_texture": DEFAULT_MAIN_FLOOR_TEXTURE,
+        "main_floor_texture_mode": DEFAULT_TEXTURE_MODE,
         "sky_color": DEFAULT_SKY_COLOR,
+        "light_enabled": DEFAULT_LIGHT_ENABLED,
+        "light_x": DEFAULT_LIGHT_X,
+        "light_y": DEFAULT_LIGHT_Y,
+        "light_z": DEFAULT_LIGHT_Z,
     }
     with closing(get_connection()) as conn, conn:
         ensure_scene_settings(conn)
@@ -306,11 +347,28 @@ def fetch_scene_settings() -> dict[str, str]:
 
 
 def update_scene_setting(key: str, value: str) -> None:
-    allowed_keys = {"main_floor_texture", "sky_color"}
+    allowed_keys = {
+        "main_floor_texture",
+        "main_floor_texture_mode",
+        "sky_color",
+        "light_enabled",
+        "light_x",
+        "light_y",
+        "light_z",
+    }
     if key not in allowed_keys:
         raise ValueError("Configuracao de cena desconhecida.")
     if key == "sky_color" and (not value.startswith("#") or len(value) != 7):
         raise ValueError("A cor do ceu deve estar no formato #RRGGBB.")
+    if key == "main_floor_texture_mode":
+        value = validate_texture_mode(value)
+    if key == "light_enabled" and value not in {"0", "1"}:
+        raise ValueError("A luz deve ser 0 ou 1.")
+    if key in {"light_x", "light_y", "light_z"}:
+        try:
+            float(value)
+        except ValueError as exc:
+            raise ValueError("A posicao da luz deve ser numerica.") from exc
     with closing(get_connection()) as conn, conn:
         conn.execute(
             """
@@ -351,8 +409,9 @@ def update_appliance_layout(
 
 
 def update_appliance_style(
-    appliance_id: int, appliance_color: str, side_texture: str
+    appliance_id: int, appliance_color: str, side_texture: str, side_texture_mode: str = DEFAULT_TEXTURE_MODE
 ) -> None:
+    side_texture_mode = validate_texture_mode(side_texture_mode)
     if appliance_color and (
         not appliance_color.startswith("#") or len(appliance_color) != 7
     ):
@@ -361,10 +420,10 @@ def update_appliance_style(
         conn.execute(
             """
             UPDATE appliances
-            SET color = ?, side_texture = ?
+            SET color = ?, side_texture = ?, side_texture_mode = ?
             WHERE id = ?
             """,
-            (appliance_color, side_texture.strip(), appliance_id),
+            (appliance_color, side_texture.strip(), side_texture_mode, appliance_id),
         )
 
 
@@ -417,9 +476,9 @@ def add_appliance(
         conn.execute(
             """
             INSERT INTO appliances (
-                room_id, name, power_watts, hours_per_day, x, z, size, width, depth, height, color, side_texture
+                room_id, name, power_watts, hours_per_day, x, z, size, width, depth, height, color, side_texture, side_texture_mode
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 room_id,
@@ -434,6 +493,7 @@ def add_appliance(
                 default_height,
                 "",
                 "",
+                DEFAULT_TEXTURE_MODE,
             ),
         )
 
@@ -447,7 +507,7 @@ def fetch_rooms() -> list[dict]:
     with closing(get_connection()) as conn:
         rows = conn.execute(
             """
-            SELECT id, name, x, z, width, depth, color, floor_texture
+            SELECT id, name, x, z, width, depth, color, floor_texture, floor_texture_mode
             FROM rooms
             ORDER BY name
             """
@@ -462,6 +522,7 @@ def fetch_rooms() -> list[dict]:
             "depth": float(row[5]),
             "color": row[6] or DEFAULT_ROOM_COLOR,
             "floor_texture": row[7] or DEFAULT_ROOM_TEXTURE,
+            "floor_texture_mode": row[8] or DEFAULT_TEXTURE_MODE,
         }
         for row in rows
     ]
@@ -485,7 +546,8 @@ def fetch_appliances() -> list[dict]:
                 appliances.depth,
                 appliances.height,
                 appliances.color,
-                appliances.side_texture
+                appliances.side_texture,
+                appliances.side_texture_mode
             FROM appliances
             JOIN rooms ON rooms.id = appliances.room_id
             ORDER BY rooms.name, appliances.name
@@ -508,6 +570,7 @@ def fetch_appliances() -> list[dict]:
             "height": float(row[11] or DEFAULT_APPLIANCE_HEIGHT),
             "color": row[12] or "",
             "side_texture": row[13] or "",
+            "side_texture_mode": row[14] or DEFAULT_TEXTURE_MODE,
             "monthly_kwh": monthly_kwh(row[4], row[5]),
         }
         for row in rows

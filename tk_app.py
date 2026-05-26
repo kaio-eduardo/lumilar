@@ -7,6 +7,7 @@ from tkinter import ttk
 
 from config import (
     APP_DIR,
+    DEFAULT_TEXTURE_MODE,
     MAX_APPLIANCE_HEIGHT,
     MAX_APPLIANCE_SIZE,
     MIN_APPLIANCE_SIZE,
@@ -29,6 +30,7 @@ from data import (
     update_room_color,
     update_room_layout,
     update_room_texture,
+    update_room_texture_mode,
     update_scene_setting,
 )
 from support import missing_view3d_dependencies
@@ -305,7 +307,7 @@ class EnergyTkApp:
 
         editor = Toplevel(self.root)
         editor.title("Editar aparelho")
-        editor.geometry("460x390")
+        editor.geometry("460x430")
         editor.resizable(False, False)
 
         x_var = StringVar(value=f"{appliance['x']:.2f}")
@@ -315,6 +317,7 @@ class EnergyTkApp:
         height_var = StringVar(value=f"{appliance['height']:.2f}")
         color_var = StringVar(value=appliance.get("color", ""))
         texture_var = StringVar(value=appliance.get("side_texture", ""))
+        texture_mode_var = StringVar(value=appliance.get("side_texture_mode", DEFAULT_TEXTURE_MODE))
 
         panel = ttk.Frame(editor, padding=18)
         panel.pack(fill="both", expand=True)
@@ -363,12 +366,20 @@ class EnergyTkApp:
 
         ttk.Label(panel, text="Textura das laterais").grid(row=9, column=0, columnspan=3, sticky="w")
         texture_combo = ttk.Combobox(panel, textvariable=texture_var, values=TEXTURE_PRESETS)
-        texture_combo.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(4, 16), padx=(0, 8))
+        texture_combo.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(4, 10), padx=(0, 8))
         ttk.Button(
             panel,
             text="Arquivo",
             command=lambda: self.pick_texture(texture_var, editor),
-        ).grid(row=10, column=2, sticky="ew", pady=(4, 16))
+        ).grid(row=10, column=2, sticky="ew", pady=(4, 10))
+
+        ttk.Label(panel, text="Modo da textura").grid(row=11, column=0, columnspan=3, sticky="w")
+        ttk.Combobox(
+            panel,
+            textvariable=texture_mode_var,
+            values=("repeat", "stretch"),
+            state="readonly",
+        ).grid(row=12, column=0, columnspan=3, sticky="ew", pady=(4, 16))
 
         def save_values() -> None:
             try:
@@ -384,6 +395,7 @@ class EnergyTkApp:
                     appliance["id"],
                     color_var.get().strip(),
                     texture_var.get().strip(),
+                    texture_mode_var.get(),
                 )
             except ValueError as exc:
                 messagebox.showwarning("Editar aparelho", str(exc), parent=editor)
@@ -392,7 +404,7 @@ class EnergyTkApp:
             editor.destroy()
 
         ttk.Button(panel, text="Salvar aparelho", command=save_values).grid(
-            row=11, column=0, columnspan=3, sticky="ew"
+            row=13, column=0, columnspan=3, sticky="ew"
         )
 
     def selected_room(self, room_name: str | None = None) -> dict | None:
@@ -490,14 +502,18 @@ class EnergyTkApp:
 
         editor = Toplevel(self.root)
         editor.title("Personalizar 3D")
-        editor.geometry("460x380")
+        editor.geometry("460x470")
         editor.resizable(False, False)
 
         settings = fetch_scene_settings()
         room_var = StringVar(value=self.room_var.get() or self.rooms[0]["name"])
         room_color_var = StringVar()
         room_texture_var = StringVar()
+        room_texture_mode_var = StringVar()
         main_texture_var = StringVar(value=settings["main_floor_texture"])
+        main_texture_mode_var = StringVar(
+            value=settings.get("main_floor_texture_mode", DEFAULT_TEXTURE_MODE)
+        )
         sky_color_var = StringVar(value=settings["sky_color"])
 
         panel = ttk.Frame(editor, padding=18)
@@ -534,23 +550,39 @@ class EnergyTkApp:
             command=lambda: self.pick_texture(room_texture_var, editor),
         ).grid(row=5, column=2, sticky="ew", pady=(4, 10))
 
-        ttk.Label(panel, text="Textura do piso principal").grid(row=6, column=0, columnspan=3, sticky="w")
+        ttk.Label(panel, text="Modo da textura do comodo").grid(row=6, column=0, columnspan=3, sticky="w")
+        ttk.Combobox(
+            panel,
+            textvariable=room_texture_mode_var,
+            values=("repeat", "stretch"),
+            state="readonly",
+        ).grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 10))
+
+        ttk.Label(panel, text="Textura do piso principal").grid(row=8, column=0, columnspan=3, sticky="w")
         main_texture_combo = ttk.Combobox(panel, textvariable=main_texture_var, values=TEXTURE_PRESETS)
-        main_texture_combo.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(4, 10), padx=(0, 8))
+        main_texture_combo.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(4, 10), padx=(0, 8))
         ttk.Button(
             panel,
             text="Arquivo",
             command=lambda: self.pick_texture(main_texture_var, editor),
-        ).grid(row=7, column=2, sticky="ew", pady=(4, 10))
+        ).grid(row=9, column=2, sticky="ew", pady=(4, 10))
 
-        ttk.Label(panel, text="Cor do ceu").grid(row=8, column=0, columnspan=3, sticky="w")
+        ttk.Label(panel, text="Modo da textura principal").grid(row=10, column=0, columnspan=3, sticky="w")
+        ttk.Combobox(
+            panel,
+            textvariable=main_texture_mode_var,
+            values=("repeat", "stretch"),
+            state="readonly",
+        ).grid(row=11, column=0, columnspan=3, sticky="ew", pady=(4, 10))
+
+        ttk.Label(panel, text="Cor do ceu").grid(row=12, column=0, columnspan=3, sticky="w")
         sky_combo = ttk.Combobox(panel, textvariable=sky_color_var, values=SKY_COLOR_PRESETS)
-        sky_combo.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(4, 16), padx=(0, 8))
+        sky_combo.grid(row=13, column=0, columnspan=2, sticky="ew", pady=(4, 16), padx=(0, 8))
         ttk.Button(
             panel,
             text="Escolher",
             command=lambda: self.pick_color(sky_color_var, editor),
-        ).grid(row=9, column=2, sticky="ew", pady=(4, 16))
+        ).grid(row=13, column=2, sticky="ew", pady=(4, 16))
 
         def load_room_values(_event=None) -> None:
             room = self.selected_room(room_var.get())
@@ -558,6 +590,7 @@ class EnergyTkApp:
                 return
             room_color_var.set(room.get("color", ""))
             room_texture_var.set(room.get("floor_texture", ""))
+            room_texture_mode_var.set(room.get("floor_texture_mode", DEFAULT_TEXTURE_MODE))
 
         def save_values() -> None:
             room = self.selected_room(room_var.get())
@@ -566,7 +599,9 @@ class EnergyTkApp:
             try:
                 update_room_color(room["id"], room_color_var.get().strip())
                 update_room_texture(room["id"], room_texture_var.get().strip())
+                update_room_texture_mode(room["id"], room_texture_mode_var.get())
                 update_scene_setting("main_floor_texture", main_texture_var.get().strip())
+                update_scene_setting("main_floor_texture_mode", main_texture_mode_var.get())
                 update_scene_setting("sky_color", sky_color_var.get().strip())
             except ValueError as exc:
                 messagebox.showwarning("Personalizar 3D", str(exc), parent=editor)
@@ -578,7 +613,7 @@ class EnergyTkApp:
         room_combo.bind("<<ComboboxSelected>>", load_room_values)
         load_room_values()
         ttk.Button(panel, text="Salvar personalizacao", command=save_values).grid(
-            row=10, column=0, columnspan=3, sticky="ew"
+            row=14, column=0, columnspan=3, sticky="ew"
         )
 
     def pick_color(self, target: StringVar, parent: Toplevel) -> None:
