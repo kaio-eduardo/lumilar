@@ -11,7 +11,7 @@ from view3d import run_3d_view
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Visualizador interativo de consumo de energia por ambiente."
+        description="Lumilar: visualizador interativo de consumo de energia por ambiente."
     )
     parser.add_argument(
         "--view3d",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import __main__
+import atexit
 import math
 from pathlib import Path
 
@@ -125,7 +126,7 @@ def run_3d_view() -> None:
     scene_settings = fetch_scene_settings()
     window.make_editor_gui = lambda: None
     app = Ursina(
-        title="Consumo de Energia 3D",
+        title="Lumilar 3D",
         borderless=False,
         fullscreen=False,
         development_mode=False,
@@ -143,12 +144,16 @@ def run_3d_view() -> None:
     )
     camera.fov = 60
 
-    AmbientLight(color=color.rgba32(92, 98, 108, 255))
+    ambient_light = AmbientLight(color=color.rgba32(92, 98, 108, 255))
     sun = DirectionalLight(shadow_map_resolution=(2048, 2048), shadows=True)
     PointLight = getattr(ursina_module, "PointLight", DirectionalLight)
     source_light = PointLight()
     source_light.parent = scene
     source_light.color = color.rgba32(255, 244, 216, 255)
+    ambient_with_shadows = color.rgba32(92, 98, 108, 255)
+    ambient_without_shadows = color.rgba32(205, 205, 198, 255)
+    direct_light_color = color.rgba32(255, 244, 216, 255)
+    disabled_light_color = color.rgba32(0, 0, 0, 0)
     shadow_shader = lit_with_shadows_shader
 
     hud_left_bg = Entity(
@@ -180,7 +185,7 @@ def run_3d_view() -> None:
         color=color.rgb32(105, 195, 255),
     )
     title = Text(
-        text="Consumo mensal por cômodo",
+        text="Lumilar",
         position=(-0.84, 0.465, -0.02),
         scale=1.06,
         color=color.rgb32(245, 247, 250),
@@ -428,6 +433,7 @@ def run_3d_view() -> None:
     }
     selected = {"kind": "room", "view": None}
     walk_focus = {"room_id": None}
+    save_state = {"exiting": False}
     room_views = []
     appliance_views = []
 
@@ -767,6 +773,15 @@ def run_3d_view() -> None:
         light_enabled = light_state["enabled"]
         source_light.enabled = light_enabled
         sun.enabled = light_enabled
+        ambient_light.color = (
+            ambient_with_shadows if light_enabled else ambient_without_shadows
+        )
+        source_light.color = direct_light_color if light_enabled else disabled_light_color
+        sun.color = direct_light_color if light_enabled else disabled_light_color
+        try:
+            sun.shadows = light_enabled
+        except Exception:
+            pass
         source_light.position = (light_state["x"], light_state["y"], light_state["z"])
         sun.position = (light_state["x"], light_state["y"], light_state["z"])
         light_marker.position = (light_state["x"], light_state["y"], light_state["z"])
@@ -787,7 +802,8 @@ def run_3d_view() -> None:
             scene_frame["depth"] + 2.0,
         )
         sun.look_at(Vec3(target_x, 0, target_z))
-        sun.update_bounds(shadow_bounds_box)
+        if light_enabled:
+            sun.update_bounds(shadow_bounds_box)
 
     def persist_scene_light() -> None:
         update_scene_setting("light_enabled", "1" if light_state["enabled"] else "0")
@@ -834,6 +850,22 @@ def run_3d_view() -> None:
     light_marker.drop = persist_scene_light
     light_height_handle.drop = persist_scene_light
     apply_scene_light()
+
+    def save_before_process_exit() -> None:
+        if save_state["exiting"]:
+            return
+        save_state["exiting"] = True
+        try:
+            persist_all_layouts()
+        except Exception:
+            pass
+
+    def save_and_user_exit() -> None:
+        save_before_process_exit()
+        raise SystemExit
+
+    app.userExit = save_and_user_exit
+    atexit.register(save_before_process_exit)
 
     def room_edges(room: dict) -> tuple[float, float, float, float]:
         return (
@@ -1036,36 +1068,51 @@ def run_3d_view() -> None:
             appliance["height"],
         )
 
+    def persist_room_data(room: dict) -> None:
+        update_room_layout(
+            room["room_id"], room["x"], room["z"], room["width"], room["depth"]
+        )
+
+    def persist_appliance_data(appliance: dict) -> None:
+        update_appliance_layout(
+            appliance["id"],
+            appliance["x"],
+            appliance["z"],
+            appliance["width"],
+            appliance["depth"],
+            appliance["height"],
+        )
+
     def persist_all_layouts() -> None:
         for view in room_views:
-            if view["floor"].dragging:
+            if getattr(view["floor"], "dragging", False):
                 move_room_from_floor(view)
-            if view["handle"].dragging:
+            if getattr(view["handle"], "dragging", False):
                 resize_room_from_handle(view)
             room = view["data"]
             view["resize_anchor"] = None
             view["last_good"] = capture_room_state(room)
             view["last_overlap"] = room_overlap_area(room)
-            update_room_layout(
-                room["room_id"], room["x"], room["z"], room["width"], room["depth"]
-            )
+            persist_room_data(room)
 
         for view in appliance_views:
-            if view["entity"].dragging:
+            if getattr(view["entity"], "dragging", False):
                 move_appliance_from_entity(view)
-            if view["handle"].dragging:
+            if getattr(view["handle"], "dragging", False):
                 resize_appliance_from_handle(view)
-            if view["height_handle"].dragging:
+            if getattr(view["height_handle"], "dragging", False):
                 resize_appliance_height_from_handle(view)
             save_appliance_view(view)
-        if light_marker.dragging:
+        if getattr(light_marker, "dragging", False):
             move_light_from_marker()
-        if light_height_handle.dragging:
+        if getattr(light_height_handle, "dragging", False):
             resize_light_from_handle()
         persist_scene_light()
 
     def quit_3d_view() -> None:
-        persist_all_layouts()
+        if not save_state["exiting"]:
+            save_state["exiting"] = True
+            persist_all_layouts()
         application.quit()
 
     def apply_appliance_style(view: dict) -> None:
@@ -1348,6 +1395,7 @@ def run_3d_view() -> None:
         else:
             view["last_good"] = capture_room_state(room)
             view["last_overlap"] = 0.0
+            persist_room_data(room)
         sync_room_view(view)
         refresh_selected_detail()
 
@@ -1377,6 +1425,7 @@ def run_3d_view() -> None:
         else:
             view["last_good"] = capture_room_state(room)
             view["last_overlap"] = 0.0
+            persist_room_data(room)
         sync_room_view(view)
         refresh_selected_detail()
 
@@ -1387,6 +1436,7 @@ def run_3d_view() -> None:
         appliance["x"] = entity.x - room["x"]
         appliance["z"] = entity.z - room["z"]
         clamp_appliance_to_room(appliance, room)
+        persist_appliance_data(appliance)
         sync_appliance_view(view)
         refresh_selected_detail()
 
@@ -1407,6 +1457,7 @@ def run_3d_view() -> None:
         appliance["depth"] = clamp_value(abs(handle.z - entity.z) * 2, MIN_APPLIANCE_SIZE, max_depth)
         appliance["size"] = max(appliance["width"], appliance["depth"])
         clamp_appliance_to_room(appliance, room)
+        persist_appliance_data(appliance)
         sync_appliance_view(view)
         refresh_selected_detail()
 
@@ -1417,6 +1468,7 @@ def run_3d_view() -> None:
         appliance["height"] = clamp_value(handle.y - 0.24, MIN_APPLIANCE_SIZE, MAX_APPLIANCE_HEIGHT)
         appliance["size"] = max(appliance["width"], appliance["depth"])
         clamp_appliance_to_room(appliance, room)
+        persist_appliance_data(appliance)
         sync_appliance_view(view)
         refresh_selected_detail()
 
@@ -1805,6 +1857,11 @@ def run_3d_view() -> None:
 
     def input(key: str) -> None:
         key = key.lower()
+        if key == "l up":
+            camera_state["light_key_down"] = False
+            return
+        if key == "l down":
+            key = "l"
         if key == "tab" and not any_dragging():
             set_edit_enabled(camera_state["mode"] != "edit")
         elif key == "c" and camera_state["mode"] == "edit":
@@ -1826,6 +1883,8 @@ def run_3d_view() -> None:
         elif key == "v" and camera_state["mode"] == "edit":
             cycle_sky_color()
         elif key == "l":
+            if camera_state["light_key_down"]:
+                return
             camera_state["light_key_down"] = True
             toggle_scene_light()
         elif key in {"page up", "+", "="} and camera_state["mode"] == "edit":

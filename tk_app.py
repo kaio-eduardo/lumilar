@@ -39,7 +39,7 @@ from support import missing_view3d_dependencies
 class EnergyTkApp:
     def __init__(self, root: Tk) -> None:
         self.root = root
-        self.root.title("Visualizador de Consumo de Energia")
+        self.root.title("Lumilar")
         self.root.geometry("1080x720")
         self.root.minsize(960, 640)
 
@@ -79,7 +79,7 @@ class EnergyTkApp:
         header.pack(fill="x", pady=(0, 14))
         ttk.Label(
             header,
-            text="Visualizador Interativo de Consumo de Energia",
+            text="Lumilar",
             style="Title.TLabel",
         ).pack(side="left")
         ttk.Button(header, text="Editar planta", command=self.open_room_layout_editor).pack(
