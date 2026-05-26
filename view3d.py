@@ -844,6 +844,33 @@ def run_3d_view() -> None:
             appliance["height"],
         )
 
+    def persist_all_layouts() -> None:
+        for view in room_views:
+            if view["floor"].dragging:
+                move_room_from_floor(view)
+            if view["handle"].dragging:
+                resize_room_from_handle(view)
+            room = view["data"]
+            view["resize_anchor"] = None
+            view["last_good"] = capture_room_state(room)
+            view["last_overlap"] = room_overlap_area(room)
+            update_room_layout(
+                room["room_id"], room["x"], room["z"], room["width"], room["depth"]
+            )
+
+        for view in appliance_views:
+            if view["entity"].dragging:
+                move_appliance_from_entity(view)
+            if view["handle"].dragging:
+                resize_appliance_from_handle(view)
+            if view["height_handle"].dragging:
+                resize_appliance_height_from_handle(view)
+            save_appliance_view(view)
+
+    def quit_3d_view() -> None:
+        persist_all_layouts()
+        application.quit()
+
     def apply_appliance_style(view: dict) -> None:
         appliance = view["data"]
         usage_ratio = 0 if max_device_kwh == 0 else appliance["monthly_kwh"] / max_device_kwh
@@ -1466,6 +1493,9 @@ def run_3d_view() -> None:
         )
 
     def set_edit_enabled(enabled: bool) -> None:
+        was_editing = camera_state["mode"] == "edit"
+        if was_editing and not enabled:
+            persist_all_layouts()
         camera_state["mode"] = "edit" if enabled else "walk"
         info.text = (
             "Modo edicao: WASD move camera; C/T comodo, F/G aparelho, B piso, V ceu."
@@ -1524,7 +1554,7 @@ def run_3d_view() -> None:
                 if device_info_panel.enabled:
                     close_device_info()
                 else:
-                    application.quit()
+                    quit_3d_view()
         elif key == "r":
             animate_bars()
         elif key == "scroll up":
@@ -1558,7 +1588,7 @@ def run_3d_view() -> None:
             if device_info_panel.enabled:
                 close_device_info()
             else:
-                application.quit()
+                quit_3d_view()
 
     def update() -> None:
         dragging = any_dragging()
