@@ -7,9 +7,10 @@ from data import (
     fetch_room_totals,
     fetch_rooms,
 )
+from ui_3d.features.entities.room import RoomEntity
 
 
-def build_visualization_data() -> list[dict]:
+def build_visualization_data() -> list[RoomEntity]:
     totals = fetch_room_totals()
     breakdown = appliance_breakdown_by_room()
     rooms = fetch_rooms()
@@ -29,24 +30,28 @@ def build_visualization_data() -> list[dict]:
             top_appliances[room_id] = appliance["name"]
 
     return [
-        {
-            "room_id": item["room_id"],
-            "room_name": item["room_name"],
-            "monthly_kwh": item["monthly_kwh"],
-            "appliances": breakdown.get(item["room_id"], []),
-            "appliance_items": appliances_by_room.get(item["room_id"], []),
-            "top_appliance": top_appliances.get(item["room_id"], "Sem aparelho"),
-            "x": room_layouts[item["room_id"]]["x"],
-            "z": room_layouts[item["room_id"]]["z"],
-            "width": room_layouts[item["room_id"]]["width"],
-            "depth": room_layouts[item["room_id"]]["depth"],
-            "color": room_layouts[item["room_id"]].get("color", DEFAULT_ROOM_COLOR),
-            "floor_texture": room_layouts[item["room_id"]].get(
-                "floor_texture", DEFAULT_ROOM_TEXTURE
-            ),
-            "floor_texture_mode": room_layouts[item["room_id"]].get(
-                "floor_texture_mode", DEFAULT_TEXTURE_MODE
-            ),
-        }
+        RoomEntity(
+            {
+                "room_id": item["room_id"],
+                "room_name": item["room_name"],
+                "monthly_kwh": item["monthly_kwh"],
+                "appliances": breakdown.get(item["room_id"], []),
+                "appliance_items": appliances_by_room.get(item["room_id"], []),
+                "top_appliance": top_appliances.get(item["room_id"], "Sem aparelho"),
+                "x": room_layouts[item["room_id"]]["x"],
+                "z": room_layouts[item["room_id"]]["z"],
+                "width": room_layouts[item["room_id"]]["width"],
+                "depth": room_layouts[item["room_id"]]["depth"],
+                "color": room_layouts[item["room_id"]].get(
+                    "color", DEFAULT_ROOM_COLOR
+                ),
+                "floor_texture": room_layouts[item["room_id"]].get(
+                    "floor_texture", DEFAULT_ROOM_TEXTURE
+                ),
+                "floor_texture_mode": room_layouts[item["room_id"]].get(
+                    "floor_texture_mode", DEFAULT_TEXTURE_MODE
+                ),
+            }
+        )
         for item in totals
     ]

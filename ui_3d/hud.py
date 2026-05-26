@@ -14,12 +14,17 @@ def panel_size_for_text(
 
 
 class SceneHud:
-    panel_color = (250, 252, 255)
-    ink = (238, 244, 250)
-    muted = (178, 193, 209)
-    glass = (9, 15, 23, 218)
-    glass_strong = (7, 12, 19, 238)
-    accent = (105, 195, 255)
+    panel_color = (250, 252, 255, 235)
+    panel_strong = (255, 255, 255, 246)
+    border_color = (31, 44, 61, 150)
+    ink = (17, 26, 39)
+    muted = (71, 87, 105)
+    accent = (42, 132, 184)
+    key_fill = (222, 239, 250)
+    origin_x = -0.84
+    right_x = 0.405
+    top_y = 0.455
+    inspect_y = -0.405
 
     def __init__(self, Entity, Text, camera, color) -> None:
         self.Entity = Entity
@@ -27,28 +32,28 @@ class SceneHud:
         self.camera = camera
         self.color = color
 
-        self.left_bg = self._panel((-0.61, 0.425, 0.09), (0.52, 0.13))
-        self.left_accent = self._panel((-0.84, 0.425, 0.08), (0.008, 0.085), self.accent)
-        self.title = self._text("Lumilar", (-0.815, 0.465, -0.02), 0.98)
-        self.info = self._text("", (-0.815, 0.405, -0.02), 0.58, self.muted)
+        self.left_bg, self.left_border = self._card((-0.61, 0.425, 0.09), (0.52, 0.13))
+        self.left_accent = self._panel((self.origin_x - 0.014, 0.425, 0.07), (0.008, 0.085), self.accent)
+        self.title = self._text("Lumilar", (self.origin_x + 0.025, 0.462, -0.02), 0.98)
+        self.info = self._text("", (self.origin_x + 0.025, 0.402, -0.02), 0.58, self.muted)
 
-        self.right_bg = self._panel((0.61, 0.325, 0.09), (0.42, 0.28))
-        self.right_accent = self._panel((0.405, 0.325, 0.08), (0.008, 0.17), self.accent)
-        self.detail = self._text("", (0.43, 0.445, -0.02), 0.58)
+        self.right_bg, self.right_border = self._card((0.61, 0.325, 0.09), (0.42, 0.28))
+        self.right_accent = self._panel((self.right_x - 0.014, 0.325, 0.07), (0.008, 0.17), self.accent)
+        self.detail = self._text("", (self.right_x + 0.025, 0.435, -0.02), 0.58)
 
-        self.inspect_bg = self._panel((0, -0.405, 0.07), (0.40, 0.076), self.glass_strong, False)
-        self.inspect_key = self._panel((-0.17, -0.405, 0.06), (0.050, 0.046), self.accent, False)
-        self.inspect_key_text = self._text("E", (-0.181, -0.419, -0.02), 0.62, (5, 12, 20), False)
-        self.inspect_text = self._text("", (-0.125, -0.421, -0.02), 0.64, self.ink, False)
+        self.inspect_bg, self.inspect_border = self._card((0, self.inspect_y, 0.07), (0.40, 0.076), False)
+        self.inspect_key = self._panel((-0.17, self.inspect_y, 0.06), (0.050, 0.046), self.key_fill, False)
+        self.inspect_key_text = self._text("E", (-0.181, self.inspect_y - 0.014, -0.02), 0.62, self.ink, False)
+        self.inspect_text = self._text("", (-0.125, self.inspect_y - 0.015, -0.02), 0.64, self.ink, False)
 
-        self.device_panel = self._panel((0, 0.02, 0.05), (0.68, 0.46), self.glass_strong, False)
-        self.device_header = self._panel((0, 0.225, 0.045), (0.62, 0.060), (105, 195, 255, 42), False)
+        self.device_panel, self.device_border = self._card((0, 0.02, 0.05), (0.68, 0.46), False)
+        self.device_header = self._panel((0, 0.225, 0.045), (0.62, 0.060), (232, 244, 252, 235), False)
         self.device_accent = self._panel((-0.315, 0.01, 0.04), (0.008, 0.36), self.accent, False)
         self.device_title = self._text("", (-0.285, 0.185, -0.02), 0.86, self.ink, False)
         self.device_text = self._text("", (-0.285, 0.105, -0.02), 0.62, self.muted, False)
 
-        self.help_bg = self._panel((-0.595, -0.08, 0.04), (0.46, 0.52), self.glass_strong, False)
-        self.help_accent = self._panel((-0.810, -0.08, 0.03), (0.008, 0.46), (255, 214, 102), False)
+        self.help_bg, self.help_border = self._card((-0.595, -0.08, 0.04), (0.46, 0.52), False)
+        self.help_accent = self._panel((-0.810, -0.08, 0.03), (0.008, 0.46), (223, 163, 58), False)
         self.help_text = self._text("", (-0.785, 0.145, -0.02), 0.53, self.ink, False)
 
         self.set_mode(False)
@@ -64,7 +69,7 @@ class SceneHud:
         rgba: tuple[int, ...] | None = None,
         enabled: bool = True,
     ):
-        rgba = rgba or self.glass
+        rgba = rgba or self.panel_color
         return self.Entity(
             parent=self.camera.ui,
             model="quad",
@@ -73,6 +78,21 @@ class SceneHud:
             color=self._rgba(rgba),
             enabled=enabled,
         )
+
+    def _card(
+        self,
+        position: tuple[float, float, float],
+        scale: tuple[float, float],
+        enabled: bool = True,
+    ):
+        bg = self._panel(position, scale, self.panel_color, enabled)
+        border = self._panel(
+            (position[0], position[1], position[2] - 0.012),
+            (scale[0] + 0.008, scale[1] + 0.008),
+            self.border_color,
+            enabled,
+        )
+        return bg, border
 
     def _text(
         self,
@@ -112,23 +132,27 @@ class SceneHud:
             f"{self.title.text}\n{self.info.text}", self.info.scale, (0.50, 0.12)
         )
         self.left_bg.scale = (left_width, left_height)
-        self.left_bg.position = (-0.84 + left_width / 2 - 0.015, 0.425, 0.09)
-        self.left_accent.position = (-0.84 - 0.014, 0.425, 0.08)
+        self.left_border.scale = (left_width + 0.008, left_height + 0.008)
+        self.left_bg.position = (self.origin_x + left_width / 2 - 0.015, 0.425, 0.09)
+        self.left_border.position = (self.left_bg.x, self.left_bg.y, 0.078)
+        self.left_accent.position = (self.origin_x - 0.014, 0.425, 0.07)
         self.left_accent.scale = (0.008, max(0.075, left_height - 0.038))
 
         right_width, right_height = panel_size_for_text(
             self.detail.text, self.detail.scale, (0.40, 0.20)
         )
         self.right_bg.scale = (right_width, right_height)
+        self.right_border.scale = (right_width + 0.008, right_height + 0.008)
         self.right_bg.position = (
-            0.405 + right_width / 2 + 0.002,
-            0.445 - right_height / 2 + 0.018,
+            self.right_x + right_width / 2 + 0.002,
+            self.top_y - right_height / 2 + 0.008,
             0.09,
         )
+        self.right_border.position = (self.right_bg.x, self.right_bg.y, 0.078)
         self.right_accent.position = (
-            0.405 - 0.014,
-            0.445 - right_height / 2 + 0.018,
-            0.08,
+            self.right_x - 0.014,
+            self.top_y - right_height / 2 + 0.008,
+            0.07,
         )
         self.right_accent.scale = (0.008, max(0.12, right_height - 0.038))
 
@@ -150,6 +174,7 @@ class SceneHud:
         top = panel_height / 2
 
         self.device_panel.scale = (panel_width, panel_height)
+        self.device_border.scale = (panel_width + 0.008, panel_height + 0.008)
         self.device_header.scale = (panel_width - 0.050, 0.060)
         self.device_header.y = top - 0.048
         self.device_accent.scale = (0.008, panel_height - 0.055)
@@ -169,9 +194,10 @@ class SceneHud:
             )
             left = -width / 2
             self.inspect_bg.scale = (width, 0.076)
-            self.inspect_key.position = (left + 0.036, -0.405, 0.06)
-            self.inspect_key_text.position = (left + 0.025, -0.419, -0.02)
-            self.inspect_text.position = (left + 0.072, -0.420, -0.02)
+            self.inspect_border.scale = (width + 0.008, 0.084)
+            self.inspect_key.position = (left + 0.036, self.inspect_y, 0.06)
+            self.inspect_key_text.position = (left + 0.025, self.inspect_y - 0.014, -0.02)
+            self.inspect_text.position = (left + 0.072, self.inspect_y - 0.015, -0.02)
         self._set_enabled(self._inspect_items(), show_prompt)
 
     def set_help_visible(self, visible: bool) -> None:
@@ -190,7 +216,7 @@ class SceneHud:
             "L: toggle or move light\n"
             "Esc: close or quit"
         )
-        self._set_enabled((self.help_bg, self.help_accent, self.help_text), visible)
+        self._set_enabled((self.help_bg, self.help_border, self.help_accent, self.help_text), visible)
 
     def toggle_help(self) -> None:
         self.set_help_visible(not self.help_bg.enabled)
@@ -198,6 +224,7 @@ class SceneHud:
     def _device_items(self) -> tuple:
         return (
             self.device_panel,
+            self.device_border,
             self.device_header,
             self.device_accent,
             self.device_title,
@@ -207,6 +234,7 @@ class SceneHud:
     def _inspect_items(self) -> tuple:
         return (
             self.inspect_bg,
+            self.inspect_border,
             self.inspect_key,
             self.inspect_key_text,
             self.inspect_text,
