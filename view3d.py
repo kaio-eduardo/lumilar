@@ -131,38 +131,98 @@ def run_3d_view() -> None:
     sun = DirectionalLight()
     sun.rotation = (45, -45, 30)
 
+    hud_left_bg = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(-0.555, 0.415, 0.09),
+        scale=(0.62, 0.15),
+        color=color.rgba32(13, 19, 28, 218),
+    )
+    hud_right_bg = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(0.595, 0.325, 0.09),
+        scale=(0.46, 0.32),
+        color=color.rgba32(13, 19, 28, 226),
+    )
+    hud_left_accent = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(-0.84, 0.415, 0.08),
+        scale=(0.010, 0.10),
+        color=color.rgb32(105, 195, 255),
+    )
+    hud_right_accent = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(0.385, 0.325, 0.08),
+        scale=(0.010, 0.20),
+        color=color.rgb32(105, 195, 255),
+    )
     title = Text(
         text="Consumo mensal por cômodo",
-        position=(-0.84, 0.46),
-        scale=1.25,
+        position=(-0.84, 0.465, -0.02),
+        scale=1.06,
         color=color.rgb32(245, 247, 250),
     )
     info = Text(
         text="Modo passeio: mouse olha, W/A/S/D andam, E inspeciona aparelho, Tab edita.",
-        position=(-0.84, 0.40),
-        scale=0.78,
+        position=(-0.84, 0.405, -0.02),
+        scale=0.68,
         color=color.rgb32(216, 225, 236),
     )
     detail = Text(
         text="",
-        position=(0.35, 0.42),
+        position=(0.385, 0.445, -0.02),
+        scale=0.62,
+        color=color.rgb32(245, 247, 250),
+    )
+    inspect_prompt_bg = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(0, -0.405, 0.07),
+        scale=(0.42, 0.072),
+        color=color.rgba32(13, 19, 28, 225),
+        enabled=False,
+    )
+    inspect_prompt_text = Text(
+        parent=camera.ui,
+        text="E  Inspecionar aparelho",
+        position=(-0.175, -0.421, -0.02),
         scale=0.72,
         color=color.rgb32(245, 247, 250),
+        enabled=False,
     )
     device_info_panel = Entity(
         parent=camera.ui,
         model="quad",
         position=(0, 0.02, 0.05),
-        scale=(0.58, 0.34),
-        color=color.rgba32(15, 22, 31, 235),
+        scale=(0.68, 0.46),
+        color=color.rgba32(10, 16, 24, 242),
+        enabled=False,
+    )
+    device_info_accent = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(-0.332, 0.01, 0.05),
+        scale=(0.012, 0.40),
+        color=color.rgb32(105, 195, 255),
+        enabled=False,
+    )
+    device_info_title = Text(
+        parent=camera.ui,
+        text="",
+        position=(-0.285, 0.185, -0.02),
+        scale=1.0,
+        color=color.rgb32(255, 255, 255),
         enabled=False,
     )
     device_info_text = Text(
         parent=camera.ui,
         text="",
-        position=(-0.26, 0.14, 0.04),
-        scale=0.82,
-        color=color.rgb32(245, 247, 250),
+        position=(-0.285, 0.105, -0.02),
+        scale=0.72,
+        color=color.rgb32(220, 231, 242),
         enabled=False,
     )
 
@@ -203,6 +263,7 @@ def run_3d_view() -> None:
     texture_palette = TEXTURE_PRESETS
     sky_color_palette = SKY_COLOR_PRESETS
     walk_mouse_sensitivity = 70.0
+    failed_textures = set()
 
     def hex_to_rgb(value: str) -> tuple[int, int, int]:
         return parse_hex_color(value, DEFAULT_ROOM_COLOR)
@@ -210,6 +271,18 @@ def run_3d_view() -> None:
     def texture_or_none(value: str):
         value = (value or "").strip()
         return value or None
+
+    def set_entity_texture(entity, value: str) -> None:
+        value = (value or "").strip()
+        if value in failed_textures:
+            entity.texture = None
+            return
+        try:
+            entity.texture = texture_or_none(value)
+        except Exception:
+            if value:
+                failed_textures.add(value)
+            entity.texture = None
 
     def rooms_overlap(first: dict, second: dict, padding: float = ROOM_GAP) -> bool:
         return (
@@ -291,30 +364,15 @@ def run_3d_view() -> None:
     room_views = []
     appliance_views = []
 
-    Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(-0.45, 0.405, 0.08),
-        scale=(0.78, 0.16),
-        color=color.rgba32(18, 25, 35, 205),
-    )
-    Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(0.62, 0.34, 0.08),
-        scale=(0.40, 0.28),
-        color=color.rgba32(18, 25, 35, 215),
-    )
-
     base = Entity(
         model="cube",
         position=(center_x, -0.16, center_z),
         scale=(scene_width, 0.08, scene_depth),
         color=color.rgb32(74, 89, 106),
-        texture=texture_or_none(scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE)),
         texture_scale=(max(1, round(scene_width)), max(1, round(scene_depth))),
         parent=scene,
     )
+    set_entity_texture(base, scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE))
 
     def aim_edit_camera() -> None:
         camera.orthographic = True
@@ -401,6 +459,29 @@ def run_3d_view() -> None:
         multiplier = 1.6 if camera_state["mode"] == "edit" else 1.0
         return appliance_name_scale(appliance) * multiplier
 
+    def panel_size_for_text(text_value: str, scale: float, minimum: tuple[float, float]) -> tuple[float, float]:
+        if hasattr(scale, "x"):
+            scale = scale.x
+        lines = text_value.splitlines() or [""]
+        longest = max(len(line) for line in lines)
+        width = max(minimum[0], min(0.82, longest * scale * 0.010 + 0.09))
+        height = max(minimum[1], min(0.78, len(lines) * scale * 0.033 + 0.08))
+        return (width, height)
+
+    def sync_hud_panels() -> None:
+        left_width, left_height = panel_size_for_text(
+            f"{title.text}\n{info.text}", info.scale, (0.54, 0.13)
+        )
+        hud_left_bg.scale = (left_width, left_height)
+        hud_left_bg.position = (-0.84 + left_width / 2 - 0.02, 0.415, 0.09)
+        hud_left_accent.position = (-0.84 - 0.028, 0.415, 0.08)
+        hud_left_accent.scale = (0.010, max(0.08, left_height - 0.045))
+        right_width, right_height = panel_size_for_text(detail.text, detail.scale, (0.40, 0.20))
+        hud_right_bg.scale = (right_width, right_height)
+        hud_right_bg.position = (0.385 + right_width / 2 - 0.02, 0.445 - right_height / 2 + 0.02, 0.09)
+        hud_right_accent.position = (0.385 - 0.028, 0.445 - right_height / 2 + 0.02, 0.08)
+        hud_right_accent.scale = (0.010, max(0.12, right_height - 0.045))
+
     def select_room(item: dict) -> None:
         appliance_lines = item["appliances"] or ["Sem eletrodomesticos cadastrados."]
         selected["kind"] = "room"
@@ -416,6 +497,7 @@ def run_3d_view() -> None:
             f"Textura: {item.get('floor_texture') or 'sem textura'}\n\n"
             + "\n".join(appliance_lines[:8])
         )
+        sync_hud_panels()
 
     def select_appliance(appliance: dict, room: dict) -> None:
         selected["kind"] = "appliance"
@@ -429,6 +511,7 @@ def run_3d_view() -> None:
             f"Pos: X {appliance['x']:.2f}, Z {appliance['z']:.2f}\n"
             f"Tamanho: {appliance['size']:.2f}"
         )
+        sync_hud_panels()
 
     def refresh_selected_detail() -> None:
         if selected["kind"] == "room" and selected["view"]:
@@ -460,7 +543,6 @@ def run_3d_view() -> None:
 
     def format_appliance_info(appliance: dict, room: dict) -> str:
         return (
-            f"{appliance['name']}\n"
             f"Comodo: {room['room_name']}\n"
             f"Consumo: {appliance['monthly_kwh']:.1f} kWh/mes\n"
             f"Potencia: {appliance['power_watts']:.0f} W\n"
@@ -472,6 +554,8 @@ def run_3d_view() -> None:
 
     def close_device_info() -> None:
         device_info_panel.enabled = False
+        device_info_accent.enabled = False
+        device_info_title.enabled = False
         device_info_text.enabled = False
 
     def focused_appliance_view() -> dict | None:
@@ -498,9 +582,40 @@ def run_3d_view() -> None:
         if not view:
             return
         select_appliance(view["data"], view["room"])
+        device_info_title.text = view["data"]["name"]
         device_info_text.text = format_appliance_info(view["data"], view["room"])
+        panel_width, panel_height = panel_size_for_text(
+            f"{device_info_title.text}\n{device_info_text.text}",
+            device_info_text.scale,
+            (0.62, 0.40),
+        )
+        panel_width = min(0.78, max(0.62, panel_width))
+        panel_height = min(0.58, max(0.40, panel_height))
+        device_info_panel.scale = (panel_width, panel_height)
+        device_info_accent.scale = (0.012, panel_height - 0.06)
+        device_info_accent.x = -panel_width / 2 + 0.018
+        device_info_title.x = -panel_width / 2 + 0.055
+        device_info_title.y = panel_height / 2 - 0.075
+        device_info_text.x = -panel_width / 2 + 0.055
+        device_info_text.y = panel_height / 2 - 0.155
         device_info_panel.enabled = True
+        device_info_accent.enabled = True
+        device_info_title.enabled = True
         device_info_text.enabled = True
+
+    def update_inspect_prompt() -> None:
+        show_prompt = camera_state["mode"] == "walk" and not device_info_panel.enabled
+        if show_prompt:
+            view = focused_appliance_view()
+            show_prompt = view is not None
+            if view:
+                inspect_prompt_text.text = f"E  Inspecionar {view['data']['name']}"
+                width, _height = panel_size_for_text(inspect_prompt_text.text, inspect_prompt_text.scale, (0.34, 0.072))
+                inspect_prompt_bg.scale = (width, 0.072)
+                inspect_prompt_bg.position = (0, -0.405, 0.07)
+                inspect_prompt_text.position = (-width / 2 + 0.035, -0.421, -0.02)
+        inspect_prompt_bg.enabled = show_prompt
+        inspect_prompt_text.enabled = show_prompt
 
     def clamp_value(value: float, minimum: float, maximum: float) -> float:
         return max(minimum, min(maximum, value))
@@ -704,13 +819,11 @@ def run_3d_view() -> None:
     def apply_room_texture(view: dict) -> None:
         room = view["data"]
         floor = view["floor"]
-        floor.texture = texture_or_none(room.get("floor_texture", DEFAULT_ROOM_TEXTURE))
+        set_entity_texture(floor, room.get("floor_texture", DEFAULT_ROOM_TEXTURE))
         floor.texture_scale = (max(1, round(room["width"])), max(1, round(room["depth"])))
 
     def apply_main_floor_texture() -> None:
-        base.texture = texture_or_none(
-            scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE)
-        )
+        set_entity_texture(base, scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE))
         base.texture_scale = (
             max(1, round(scene_frame["width"])),
             max(1, round(scene_frame["depth"])),
@@ -1062,7 +1175,6 @@ def run_3d_view() -> None:
             position=(x, -0.05, z),
             scale=(room_width, 0.1, room_depth),
             color=room_floor_color(item),
-            texture=texture_or_none(item.get("floor_texture", DEFAULT_ROOM_TEXTURE)),
             texture_scale=(max(1, round(room_width)), max(1, round(room_depth))),
             collider="box",
             parent=scene,
@@ -1074,6 +1186,7 @@ def run_3d_view() -> None:
         floor.edit_type = "room"
         floor.default_color = room_floor_color(item)
         floor.hover_color = brighten(floor.default_color)
+        set_entity_texture(floor, item.get("floor_texture", DEFAULT_ROOM_TEXTURE))
 
         room_bars = []
 
@@ -1224,6 +1337,7 @@ def run_3d_view() -> None:
             if enabled
             else "Modo passeio: mouse olha, W/A/S/D andam, E inspeciona aparelho, Tab edita."
         )
+        sync_hud_panels()
         mouse.locked = not enabled
         mouse.visible = enabled
         for bar in bars:
@@ -1331,7 +1445,10 @@ def run_3d_view() -> None:
                 )
                 aim_camera()
             update_walk_room_detail()
+            update_inspect_prompt()
             return
+
+        update_inspect_prompt()
 
         if not dragging:
             pan_x = held_keys["d"] - held_keys["a"]
