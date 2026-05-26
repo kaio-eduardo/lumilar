@@ -9,9 +9,14 @@ from config import (
     MEDIUM_LIMIT_KWH,
     MIN_APPLIANCE_SIZE,
     MIN_ROOM_SIZE,
+    DEFAULT_MAIN_FLOOR_TEXTURE,
     DEFAULT_ROOM_COLOR,
+    DEFAULT_ROOM_TEXTURE,
+    DEFAULT_SKY_COLOR,
     ROOM_GAP,
     ROOM_BOUNDARY_PADDING,
+    SKY_COLOR_PRESETS,
+    TEXTURE_PRESETS,
     WALK_EYE_HEIGHT,
     WALK_SPEED,
     WALK_TURN_SPEED,
@@ -22,11 +27,14 @@ from data import (
     fetch_appliances,
     fetch_room_totals,
     fetch_rooms,
+    fetch_scene_settings,
     monthly_kwh,
     update_room_color,
+    update_room_texture,
     update_appliance_layout,
     update_appliance_usage,
     update_room_layout,
+    update_scene_setting,
 )
 
 
@@ -61,6 +69,9 @@ def build_visualization_data() -> list[dict]:
             "width": room_layouts[item["room_id"]]["width"],
             "depth": room_layouts[item["room_id"]]["depth"],
             "color": room_layouts[item["room_id"]].get("color", DEFAULT_ROOM_COLOR),
+            "floor_texture": room_layouts[item["room_id"]].get(
+                "floor_texture", DEFAULT_ROOM_TEXTURE
+            ),
         }
         for item in totals
     ]
@@ -95,6 +106,7 @@ def run_3d_view() -> None:
         return
 
     data = build_visualization_data()
+    scene_settings = fetch_scene_settings()
     window.make_editor_gui = lambda: None
     app = Ursina(
         title="Consumo de Energia 3D",
@@ -105,7 +117,14 @@ def run_3d_view() -> None:
         show_ursina_splash=False,
     )
     window.editor_ui = Entity(parent=camera.ui, enabled=False, eternal=True)
-    window.color = color.rgb32(36, 41, 51)
+
+    def parse_hex_color(value: str, fallback: str) -> tuple[int, int, int]:
+        value = value if value and value.startswith("#") and len(value) == 7 else fallback
+        return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
+
+    window.color = color.rgb32(
+        *parse_hex_color(scene_settings.get("sky_color", DEFAULT_SKY_COLOR), DEFAULT_SKY_COLOR)
+    )
     camera.fov = 60
 
     AmbientLight(color=color.rgba32(145, 145, 145, 255))
@@ -119,7 +138,7 @@ def run_3d_view() -> None:
         color=color.rgb32(245, 247, 250),
     )
     info = Text(
-        text="Modo passeio: mouse olha, W/A/S/D andam, Tab entra na edicao.",
+        text="Modo passeio: mouse olha, W/A/S/D andam, E inspeciona aparelho, Tab edita.",
         position=(-0.84, 0.40),
         scale=0.78,
         color=color.rgb32(216, 225, 236),
@@ -129,6 +148,22 @@ def run_3d_view() -> None:
         position=(0.35, 0.42),
         scale=0.72,
         color=color.rgb32(245, 247, 250),
+    )
+    device_info_panel = Entity(
+        parent=camera.ui,
+        model="quad",
+        position=(0, 0.02, 0.05),
+        scale=(0.58, 0.34),
+        color=color.rgba32(15, 22, 31, 235),
+        enabled=False,
+    )
+    device_info_text = Text(
+        parent=camera.ui,
+        text="",
+        position=(-0.26, 0.14, 0.04),
+        scale=0.82,
+        color=color.rgb32(245, 247, 250),
+        enabled=False,
     )
 
     if not data:
@@ -165,11 +200,16 @@ def run_3d_view() -> None:
         "#c9bddb",
         "#b7d9dc",
     )
+    texture_palette = TEXTURE_PRESETS
+    sky_color_palette = SKY_COLOR_PRESETS
     walk_mouse_sensitivity = 70.0
 
     def hex_to_rgb(value: str) -> tuple[int, int, int]:
-        value = value if value and value.startswith("#") and len(value) == 7 else DEFAULT_ROOM_COLOR
-        return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
+        return parse_hex_color(value, DEFAULT_ROOM_COLOR)
+
+    def texture_or_none(value: str):
+        value = (value or "").strip()
+        return value or None
 
     def rooms_overlap(first: dict, second: dict, padding: float = ROOM_GAP) -> bool:
         return (
@@ -247,6 +287,7 @@ def run_3d_view() -> None:
         "pitch": 0.0,
     }
     selected = {"kind": "room", "view": None}
+    walk_focus = {"room_id": None}
     room_views = []
     appliance_views = []
 
@@ -270,6 +311,8 @@ def run_3d_view() -> None:
         position=(center_x, -0.16, center_z),
         scale=(scene_width, 0.08, scene_depth),
         color=color.rgb32(74, 89, 106),
+        texture=texture_or_none(scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE)),
+        texture_scale=(max(1, round(scene_width)), max(1, round(scene_depth))),
         parent=scene,
     )
 
@@ -366,9 +409,11 @@ def run_3d_view() -> None:
             f"{item['room_name']}\n"
             f"Total: {item['monthly_kwh']:.1f} kWh/mes\n"
             f"Nivel: {consumption_color_name(item['monthly_kwh'])}\n"
+            f"Aparelhos: {len(item['appliance_items'])}\n"
             f"Pos: X {item['x']:.2f}, Z {item['z']:.2f}\n"
             f"Tamanho: {item['width']:.2f} x {item['depth']:.2f}\n\n"
-            f"Cor: {item.get('color', DEFAULT_ROOM_COLOR)}\n\n"
+            f"Cor: {item.get('color', DEFAULT_ROOM_COLOR)}\n"
+            f"Textura: {item.get('floor_texture') or 'sem textura'}\n\n"
             + "\n".join(appliance_lines[:8])
         )
 
@@ -396,6 +441,66 @@ def run_3d_view() -> None:
             )
             if room:
                 select_appliance(appliance, room)
+
+    def room_at_position(x: float, z: float) -> dict | None:
+        for room in data:
+            left, right, back, front = room_edges(room)
+            if left <= x <= right and back <= z <= front:
+                return room
+        return None
+
+    def update_walk_room_detail() -> None:
+        room = room_at_position(camera_state["walk_x"], camera_state["walk_z"])
+        room_id = room["room_id"] if room else None
+        if walk_focus["room_id"] == room_id and selected["kind"] == "room":
+            return
+        walk_focus["room_id"] = room_id
+        if room:
+            select_room(room)
+
+    def format_appliance_info(appliance: dict, room: dict) -> str:
+        return (
+            f"{appliance['name']}\n"
+            f"Comodo: {room['room_name']}\n"
+            f"Consumo: {appliance['monthly_kwh']:.1f} kWh/mes\n"
+            f"Potencia: {appliance['power_watts']:.0f} W\n"
+            f"Horas por dia: {appliance['hours_per_day']:.1f}\n"
+            f"Posicao: X {appliance['x']:.2f}, Z {appliance['z']:.2f}\n"
+            f"Tamanho: {appliance['size']:.2f}\n\n"
+            "Pressione E para fechar."
+        )
+
+    def close_device_info() -> None:
+        device_info_panel.enabled = False
+        device_info_text.enabled = False
+
+    def focused_appliance_view() -> dict | None:
+        best_view = None
+        best_dot = 0.78
+        forward = camera.forward
+        camera_pos = camera.world_position
+        for view in appliance_views:
+            entity = view["entity"]
+            dx = entity.world_x - camera_pos.x
+            dy = entity.world_y - camera_pos.y
+            dz = entity.world_z - camera_pos.z
+            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if distance > 3.2 or distance <= 0.001:
+                continue
+            dot = (dx * forward.x + dy * forward.y + dz * forward.z) / distance
+            if dot > best_dot:
+                best_dot = dot
+                best_view = view
+        return best_view
+
+    def open_focused_device_info() -> None:
+        view = focused_appliance_view()
+        if not view:
+            return
+        select_appliance(view["data"], view["room"])
+        device_info_text.text = format_appliance_info(view["data"], view["room"])
+        device_info_panel.enabled = True
+        device_info_text.enabled = True
 
     def clamp_value(value: float, minimum: float, maximum: float) -> float:
         return max(minimum, min(maximum, value))
@@ -596,6 +701,26 @@ def run_3d_view() -> None:
         floor.hover_color = brighten(floor.default_color)
         floor.color = floor.default_color
 
+    def apply_room_texture(view: dict) -> None:
+        room = view["data"]
+        floor = view["floor"]
+        floor.texture = texture_or_none(room.get("floor_texture", DEFAULT_ROOM_TEXTURE))
+        floor.texture_scale = (max(1, round(room["width"])), max(1, round(room["depth"])))
+
+    def apply_main_floor_texture() -> None:
+        base.texture = texture_or_none(
+            scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE)
+        )
+        base.texture_scale = (
+            max(1, round(scene_frame["width"])),
+            max(1, round(scene_frame["depth"])),
+        )
+
+    def apply_sky_color() -> None:
+        window.color = color.rgb32(
+            *parse_hex_color(scene_settings.get("sky_color", DEFAULT_SKY_COLOR), DEFAULT_SKY_COLOR)
+        )
+
     def selected_room_view() -> dict | None:
         selected_item = selected["view"]
         if selected["kind"] == "appliance" and selected_item:
@@ -623,6 +748,41 @@ def run_3d_view() -> None:
         update_room_color(room["room_id"], room["color"])
         apply_room_color(view)
         select_room(room)
+
+    def cycle_value(current: str, values: tuple[str, ...]) -> str:
+        try:
+            index = values.index(current)
+        except ValueError:
+            index = -1
+        return values[(index + 1) % len(values)]
+
+    def cycle_selected_room_texture() -> None:
+        view = selected_room_view()
+        if not view:
+            return
+        room = view["data"]
+        room["floor_texture"] = cycle_value(
+            room.get("floor_texture", DEFAULT_ROOM_TEXTURE), texture_palette
+        )
+        update_room_texture(room["room_id"], room["floor_texture"])
+        apply_room_texture(view)
+        select_room(room)
+
+    def cycle_main_floor_texture() -> None:
+        scene_settings["main_floor_texture"] = cycle_value(
+            scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE),
+            texture_palette,
+        )
+        update_scene_setting("main_floor_texture", scene_settings["main_floor_texture"])
+        apply_main_floor_texture()
+
+    def cycle_sky_color() -> None:
+        scene_settings["sky_color"] = cycle_value(
+            scene_settings.get("sky_color", DEFAULT_SKY_COLOR),
+            sky_color_palette,
+        )
+        update_scene_setting("sky_color", scene_settings["sky_color"])
+        apply_sky_color()
 
     def sync_appliance_view(view: dict) -> None:
         room = view["room"]
@@ -660,6 +820,7 @@ def run_3d_view() -> None:
         floor = view["floor"]
         floor.position = (room["x"], -0.05, room["z"])
         floor.scale = (room["width"], 0.1, room["depth"])
+        floor.texture_scale = (max(1, round(room["width"])), max(1, round(room["depth"])))
         view["handle"].position = (
             room["x"] + room["width"] / 2,
             0.16,
@@ -672,6 +833,7 @@ def run_3d_view() -> None:
         for appliance_view in view["appliance_views"]:
             sync_appliance_view(appliance_view)
         update_base_from_rooms()
+        apply_main_floor_texture()
 
     def set_room_chart_visible(view: dict, visible: bool) -> None:
         view["top_label"].enabled = False
@@ -900,6 +1062,8 @@ def run_3d_view() -> None:
             position=(x, -0.05, z),
             scale=(room_width, 0.1, room_depth),
             color=room_floor_color(item),
+            texture=texture_or_none(item.get("floor_texture", DEFAULT_ROOM_TEXTURE)),
+            texture_scale=(max(1, round(room_width)), max(1, round(room_depth))),
             collider="box",
             parent=scene,
             plane_direction=(0, 1, 0),
@@ -1056,9 +1220,9 @@ def run_3d_view() -> None:
     def set_edit_enabled(enabled: bool) -> None:
         camera_state["mode"] = "edit" if enabled else "walk"
         info.text = (
-            "Modo edicao: WASD move camera; arraste pisos, suportes e aparelhos; C troca cor."
+            "Modo edicao: WASD move camera; C cor, T textura comodo, B piso, V ceu."
             if enabled
-            else "Modo passeio: mouse olha, W/A/S/D andam, Tab entra na edicao."
+            else "Modo passeio: mouse olha, W/A/S/D andam, E inspeciona aparelho, Tab edita."
         )
         mouse.locked = not enabled
         mouse.visible = enabled
@@ -1069,6 +1233,7 @@ def run_3d_view() -> None:
             view["handle"].enabled = enabled
             view["handle"].collision = enabled
             set_room_chart_visible(view, not enabled)
+            apply_room_texture(view)
             sync_room_view(view)
         for view in appliance_views:
             view["entity"].collision = enabled
@@ -1076,15 +1241,30 @@ def run_3d_view() -> None:
             view["handle"].collision = enabled
             set_appliance_chart_visible(view, not enabled)
         aim_camera()
+        close_device_info()
 
     def input(key: str) -> None:
         if key == "tab" and not any_dragging():
             set_edit_enabled(camera_state["mode"] != "edit")
         elif key == "c" and camera_state["mode"] == "edit":
             cycle_selected_room_color()
+        elif key == "t" and camera_state["mode"] == "edit":
+            cycle_selected_room_texture()
+        elif key == "b" and camera_state["mode"] == "edit":
+            cycle_main_floor_texture()
+        elif key == "v" and camera_state["mode"] == "edit":
+            cycle_sky_color()
+        elif key == "e" and camera_state["mode"] == "walk":
+            if device_info_panel.enabled:
+                close_device_info()
+            else:
+                open_focused_device_info()
         elif camera_state["mode"] == "walk":
             if key == "escape":
-                application.quit()
+                if device_info_panel.enabled:
+                    close_device_info()
+                else:
+                    application.quit()
         elif key == "r":
             animate_bars()
         elif key == "scroll up":
@@ -1115,7 +1295,10 @@ def run_3d_view() -> None:
                 )
                 select_room(selected_room)
         elif key == "escape":
-            application.quit()
+            if device_info_panel.enabled:
+                close_device_info()
+            else:
+                application.quit()
 
     def update() -> None:
         dragging = any_dragging()
@@ -1147,6 +1330,7 @@ def run_3d_view() -> None:
                     next_z, scene_bounds["min_z"], scene_bounds["max_z"]
                 )
                 aim_camera()
+            update_walk_room_detail()
             return
 
         if not dragging:

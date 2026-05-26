@@ -8,9 +8,12 @@ from config import (
     DAYS_PER_MONTH,
     DB_PATH,
     DEFAULT_APPLIANCE_SIZE,
+    DEFAULT_MAIN_FLOOR_TEXTURE,
     DEFAULT_ROOM_COLOR,
     DEFAULT_ROOM_DEPTH,
     DEFAULT_ROOM_SPACING,
+    DEFAULT_ROOM_TEXTURE,
+    DEFAULT_SKY_COLOR,
     DEFAULT_ROOM_WIDTH,
     LOW_LIMIT_KWH,
     MAX_APPLIANCE_SIZE,
@@ -50,6 +53,7 @@ def init_db() -> None:
         )
         ensure_room_layout_columns(conn)
         ensure_appliance_layout_columns(conn)
+        ensure_scene_settings(conn)
         assign_missing_room_layouts(conn)
         assign_missing_appliance_layouts(conn)
 
@@ -63,6 +67,8 @@ def ensure_room_layout_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE rooms ADD COLUMN {column} REAL")
     if "color" not in existing_columns:
         conn.execute("ALTER TABLE rooms ADD COLUMN color TEXT")
+    if "floor_texture" not in existing_columns:
+        conn.execute("ALTER TABLE rooms ADD COLUMN floor_texture TEXT")
 
 
 def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
@@ -72,6 +78,29 @@ def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
     for column in ("x", "z", "size"):
         if column not in existing_columns:
             conn.execute(f"ALTER TABLE appliances ADD COLUMN {column} REAL")
+
+
+def ensure_scene_settings(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scene_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    defaults = {
+        "main_floor_texture": DEFAULT_MAIN_FLOOR_TEXTURE,
+        "sky_color": DEFAULT_SKY_COLOR,
+    }
+    for key, value in defaults.items():
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO scene_settings (key, value)
+            VALUES (?, ?)
+            """,
+            (key, value),
+        )
 
 
 def default_layout_for_index(index: int) -> tuple[float, float, float, float]:
@@ -85,7 +114,7 @@ def default_layout_for_index(index: int) -> tuple[float, float, float, float]:
 
 def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
-        "SELECT id, x, z, width, depth, color FROM rooms ORDER BY id"
+        "SELECT id, x, z, width, depth, color, floor_texture FROM rooms ORDER BY id"
     ).fetchall()
     for index, row in enumerate(rows):
         room_id = row[0]
@@ -97,7 +126,8 @@ def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
                 z = COALESCE(z, ?),
                 width = COALESCE(width, ?),
                 depth = COALESCE(depth, ?),
-                color = COALESCE(color, ?)
+                color = COALESCE(color, ?),
+                floor_texture = COALESCE(floor_texture, ?)
             WHERE id = ?
             """,
             (
@@ -106,6 +136,7 @@ def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
                 default_width,
                 default_depth,
                 DEFAULT_ROOM_COLOR,
+                DEFAULT_ROOM_TEXTURE,
                 room_id,
             ),
         )
@@ -174,10 +205,10 @@ def add_room(name: str) -> None:
             x, z, width, depth = default_layout_for_index(room_count)
             conn.execute(
                 """
-                INSERT INTO rooms (name, x, z, width, depth, color)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO rooms (name, x, z, width, depth, color, floor_texture)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (room_name, x, z, width, depth, DEFAULT_ROOM_COLOR),
+                (room_name, x, z, width, depth, DEFAULT_ROOM_COLOR, DEFAULT_ROOM_TEXTURE),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Este cômodo já está cadastrado.") from exc
@@ -212,6 +243,48 @@ def update_room_color(room_id: int, room_color: str) -> None:
             WHERE id = ?
             """,
             (room_color, room_id),
+        )
+
+
+def update_room_texture(room_id: int, floor_texture: str) -> None:
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE rooms
+            SET floor_texture = ?
+            WHERE id = ?
+            """,
+            (floor_texture.strip(), room_id),
+        )
+
+
+def fetch_scene_settings() -> dict[str, str]:
+    defaults = {
+        "main_floor_texture": DEFAULT_MAIN_FLOOR_TEXTURE,
+        "sky_color": DEFAULT_SKY_COLOR,
+    }
+    with closing(get_connection()) as conn, conn:
+        ensure_scene_settings(conn)
+        rows = conn.execute("SELECT key, value FROM scene_settings").fetchall()
+    settings = defaults.copy()
+    settings.update({row[0]: row[1] for row in rows})
+    return settings
+
+
+def update_scene_setting(key: str, value: str) -> None:
+    allowed_keys = {"main_floor_texture", "sky_color"}
+    if key not in allowed_keys:
+        raise ValueError("Configuracao de cena desconhecida.")
+    if key == "sky_color" and (not value.startswith("#") or len(value) != 7):
+        raise ValueError("A cor do ceu deve estar no formato #RRGGBB.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            INSERT INTO scene_settings (key, value)
+            VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value.strip()),
         )
 
 
@@ -297,7 +370,7 @@ def fetch_rooms() -> list[dict]:
     with closing(get_connection()) as conn:
         rows = conn.execute(
             """
-            SELECT id, name, x, z, width, depth, color
+            SELECT id, name, x, z, width, depth, color, floor_texture
             FROM rooms
             ORDER BY name
             """
@@ -311,6 +384,7 @@ def fetch_rooms() -> list[dict]:
             "width": float(row[4]),
             "depth": float(row[5]),
             "color": row[6] or DEFAULT_ROOM_COLOR,
+            "floor_texture": row[7] or DEFAULT_ROOM_TEXTURE,
         }
         for row in rows
     ]
