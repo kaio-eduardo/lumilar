@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import math
+import sqlite3
+from contextlib import closing
+
+from config import (
+    DAYS_PER_MONTH,
+    DB_PATH,
+    DEFAULT_APPLIANCE_SIZE,
+    DEFAULT_ROOM_DEPTH,
+    DEFAULT_ROOM_SPACING,
+    DEFAULT_ROOM_WIDTH,
+    LOW_LIMIT_KWH,
+    MAX_APPLIANCE_SIZE,
+    MEDIUM_LIMIT_KWH,
+    MIN_APPLIANCE_SIZE,
+    MIN_ROOM_SIZE,
+)
+
+
+def get_connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db() -> None:
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS rooms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS appliances (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                power_watts REAL NOT NULL,
+                hours_per_day REAL NOT NULL,
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            )
+            """
+        )
+        ensure_room_layout_columns(conn)
+        ensure_appliance_layout_columns(conn)
+        assign_missing_room_layouts(conn)
+        assign_missing_appliance_layouts(conn)
+
+
+def ensure_room_layout_columns(conn: sqlite3.Connection) -> None:
+    existing_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(rooms)").fetchall()
+    }
+    for column in ("x", "z", "width", "depth"):
+        if column not in existing_columns:
+            conn.execute(f"ALTER TABLE rooms ADD COLUMN {column} REAL")
+
+
+def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
+    existing_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(appliances)").fetchall()
+    }
+    for column in ("x", "z", "size"):
+        if column not in existing_columns:
+            conn.execute(f"ALTER TABLE appliances ADD COLUMN {column} REAL")
+
+
+def default_layout_for_index(index: int) -> tuple[float, float, float, float]:
+    columns = 3
+    row = index // columns
+    col = index % columns
+    x = (col - (columns - 1) / 2) * DEFAULT_ROOM_SPACING
+    z = row * DEFAULT_ROOM_SPACING
+    return (x, z, DEFAULT_ROOM_WIDTH, DEFAULT_ROOM_DEPTH)
+
+
+def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT id, x, z, width, depth FROM rooms ORDER BY id"
+    ).fetchall()
+    for index, row in enumerate(rows):
+        room_id, x, z, width, depth = row
+        if None not in (x, z, width, depth):
+            continue
+        default_x, default_z, default_width, default_depth = default_layout_for_index(index)
+        conn.execute(
+            """
+            UPDATE rooms
+            SET x = COALESCE(x, ?),
+                z = COALESCE(z, ?),
+                width = COALESCE(width, ?),
+                depth = COALESCE(depth, ?)
+            WHERE id = ?
+            """,
+            (default_x, default_z, default_width, default_depth, room_id),
+        )
+
+
+def default_appliance_layouts(count: int, room_width: float, room_depth: float) -> list[tuple[float, float, float]]:
+    if count <= 0:
+        return []
+
+    columns = max(1, math.ceil(math.sqrt(count)))
+    rows = max(1, math.ceil(count / columns))
+    usable_width = max(0.2, room_width - DEFAULT_APPLIANCE_SIZE)
+    usable_depth = max(0.2, room_depth - DEFAULT_APPLIANCE_SIZE)
+    layouts = []
+    for index in range(count):
+        row = index // columns
+        column = index % columns
+        x = 0.0 if columns == 1 else -usable_width / 2 + usable_width * column / (columns - 1)
+        z = 0.0 if rows == 1 else -usable_depth / 2 + usable_depth * row / (rows - 1)
+        layouts.append((x, z, DEFAULT_APPLIANCE_SIZE))
+    return layouts
+
+
+def assign_missing_appliance_layouts(conn: sqlite3.Connection) -> None:
+    rooms = conn.execute("SELECT id, width, depth FROM rooms ORDER BY id").fetchall()
+    for room_id, room_width, room_depth in rooms:
+        appliances = conn.execute(
+            """
+            SELECT id, x, z, size
+            FROM appliances
+            WHERE room_id = ?
+            ORDER BY id
+            """,
+            (room_id,),
+        ).fetchall()
+        defaults = default_appliance_layouts(len(appliances), float(room_width), float(room_depth))
+        for index, appliance in enumerate(appliances):
+            appliance_id, x, z, size = appliance
+            if None not in (x, z, size):
+                continue
+            default_x, default_z, default_size = defaults[index]
+            conn.execute(
+                """
+                UPDATE appliances
+                SET x = COALESCE(x, ?),
+                    z = COALESCE(z, ?),
+                    size = COALESCE(size, ?)
+                WHERE id = ?
+                """,
+                (default_x, default_z, default_size, appliance_id),
+            )
+
+
+def monthly_kwh(power_watts: float, hours_per_day: float) -> float:
+    return power_watts * hours_per_day * DAYS_PER_MONTH / 1000
+
+
+def add_room(name: str) -> None:
+    room_name = name.strip()
+    if not room_name:
+        raise ValueError("Informe o nome do cômodo.")
+
+    with closing(get_connection()) as conn, conn:
+        try:
+            room_count = conn.execute("SELECT COUNT(*) FROM rooms").fetchone()[0]
+            x, z, width, depth = default_layout_for_index(room_count)
+            conn.execute(
+                """
+                INSERT INTO rooms (name, x, z, width, depth)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (room_name, x, z, width, depth),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Este cômodo já está cadastrado.") from exc
+
+
+def update_room_layout(
+    room_id: int, x: float, z: float, width: float, depth: float
+) -> None:
+    if width < MIN_ROOM_SIZE:
+        raise ValueError(f"A largura deve ser pelo menos {MIN_ROOM_SIZE:.1f}.")
+    if depth < MIN_ROOM_SIZE:
+        raise ValueError(f"A profundidade deve ser pelo menos {MIN_ROOM_SIZE:.1f}.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE rooms
+            SET x = ?, z = ?, width = ?, depth = ?
+            WHERE id = ?
+            """,
+            (x, z, width, depth, room_id),
+        )
+
+
+def update_appliance_layout(appliance_id: int, x: float, z: float, size: float) -> None:
+    if size < MIN_APPLIANCE_SIZE:
+        raise ValueError(f"O tamanho deve ser pelo menos {MIN_APPLIANCE_SIZE:.2f}.")
+    if size > MAX_APPLIANCE_SIZE:
+        raise ValueError(f"O tamanho deve ser no maximo {MAX_APPLIANCE_SIZE:.2f}.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE appliances
+            SET x = ?, z = ?, size = ?
+            WHERE id = ?
+            """,
+            (x, z, size, appliance_id),
+        )
+
+
+def update_appliance_usage(appliance_id: int, power_watts: float, hours_per_day: float) -> None:
+    if power_watts <= 0:
+        raise ValueError("A potencia deve ser maior que zero.")
+    if hours_per_day < 0 or hours_per_day > 24:
+        raise ValueError("O tempo de uso diario deve estar entre 0 e 24 horas.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE appliances
+            SET power_watts = ?, hours_per_day = ?
+            WHERE id = ?
+            """,
+            (power_watts, hours_per_day, appliance_id),
+        )
+
+
+def add_appliance(
+    room_id: int, name: str, power_watts: float, hours_per_day: float
+) -> None:
+    appliance_name = name.strip()
+    if not appliance_name:
+        raise ValueError("Informe o nome do eletrodoméstico.")
+    if power_watts <= 0:
+        raise ValueError("A potência deve ser maior que zero.")
+    if hours_per_day < 0 or hours_per_day > 24:
+        raise ValueError("O tempo de uso diário deve estar entre 0 e 24 horas.")
+
+    with closing(get_connection()) as conn, conn:
+        room = conn.execute(
+            "SELECT width, depth FROM rooms WHERE id = ?", (room_id,)
+        ).fetchone()
+        count = conn.execute(
+            "SELECT COUNT(*) FROM appliances WHERE room_id = ?", (room_id,)
+        ).fetchone()[0]
+        if room:
+            default_x, default_z, default_size = default_appliance_layouts(
+                count + 1, float(room[0]), float(room[1])
+            )[-1]
+        else:
+            default_x, default_z, default_size = (0.0, 0.0, DEFAULT_APPLIANCE_SIZE)
+        conn.execute(
+            """
+            INSERT INTO appliances (room_id, name, power_watts, hours_per_day, x, z, size)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                room_id,
+                appliance_name,
+                power_watts,
+                hours_per_day,
+                default_x,
+                default_z,
+                default_size,
+            ),
+        )
+
+
+def delete_appliance(appliance_id: int) -> None:
+    with closing(get_connection()) as conn, conn:
+        conn.execute("DELETE FROM appliances WHERE id = ?", (appliance_id,))
+
+
+def fetch_rooms() -> list[dict]:
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, name, x, z, width, depth
+            FROM rooms
+            ORDER BY name
+            """
+        ).fetchall()
+    return [
+        {
+            "id": row[0],
+            "name": row[1],
+            "x": float(row[2]),
+            "z": float(row[3]),
+            "width": float(row[4]),
+            "depth": float(row[5]),
+        }
+        for row in rows
+    ]
+
+
+def fetch_appliances() -> list[dict]:
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                appliances.id,
+                appliances.room_id,
+                rooms.name AS room_name,
+                appliances.name,
+                appliances.power_watts,
+                appliances.hours_per_day,
+                appliances.x,
+                appliances.z,
+                appliances.size
+            FROM appliances
+            JOIN rooms ON rooms.id = appliances.room_id
+            ORDER BY rooms.name, appliances.name
+            """
+        ).fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "room_id": row[1],
+            "room_name": row[2],
+            "name": row[3],
+            "power_watts": row[4],
+            "hours_per_day": row[5],
+            "x": float(row[6]),
+            "z": float(row[7]),
+            "size": float(row[8]),
+            "monthly_kwh": monthly_kwh(row[4], row[5]),
+        }
+        for row in rows
+    ]
+
+
+def fetch_room_totals() -> list[dict]:
+    rooms = fetch_rooms()
+    if not rooms:
+        return []
+
+    try:
+        import pandas as pd
+    except ImportError:
+        return _fetch_room_totals_without_pandas()
+
+    with closing(get_connection()) as conn:
+        appliances_df = pd.read_sql_query(
+            """
+            SELECT
+                rooms.id AS room_id,
+                rooms.name AS room_name,
+                appliances.power_watts,
+                appliances.hours_per_day
+            FROM rooms
+            LEFT JOIN appliances ON appliances.room_id = rooms.id
+            """,
+            conn,
+        )
+
+    appliances_df["monthly_kwh"] = (
+        appliances_df["power_watts"].fillna(0)
+        * appliances_df["hours_per_day"].fillna(0)
+        * DAYS_PER_MONTH
+        / 1000
+    )
+    totals = (
+        appliances_df.groupby(["room_id", "room_name"], as_index=False)["monthly_kwh"]
+        .sum()
+        .sort_values("room_name")
+    )
+
+    return [
+        {"room_id": int(row.room_id), "room_name": row.room_name, "monthly_kwh": float(row.monthly_kwh)}
+        for row in totals.itertuples(index=False)
+    ]
+
+
+def _fetch_room_totals_without_pandas() -> list[dict]:
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                rooms.id,
+                rooms.name,
+                COALESCE(SUM(appliances.power_watts * appliances.hours_per_day * ? / 1000), 0)
+            FROM rooms
+            LEFT JOIN appliances ON appliances.room_id = rooms.id
+            GROUP BY rooms.id, rooms.name
+            ORDER BY rooms.name
+            """,
+            (DAYS_PER_MONTH,),
+        ).fetchall()
+
+    return [
+        {"room_id": row[0], "room_name": row[1], "monthly_kwh": float(row[2])}
+        for row in rows
+    ]
+
+
+def appliance_breakdown_by_room() -> dict[int, list[str]]:
+    appliances = fetch_appliances()
+    with closing(get_connection()) as conn:
+        room_ids = {
+            row[1]: row[0]
+            for row in conn.execute("SELECT id, name FROM rooms ORDER BY name").fetchall()
+        }
+
+    breakdown: dict[int, list[str]] = {room_id: [] for room_id in room_ids.values()}
+    for appliance in appliances:
+        room_id = room_ids.get(appliance["room_name"])
+        if room_id is None:
+            continue
+        breakdown[room_id].append(
+            f"{appliance['name']}: {appliance['monthly_kwh']:.1f} kWh/mês"
+        )
+    return breakdown
+
+
+def consumption_color_name(kwh: float) -> str:
+    if kwh < LOW_LIMIT_KWH:
+        return "Baixo"
+    if kwh <= MEDIUM_LIMIT_KWH:
+        return "Médio"
+    return "Alto"
