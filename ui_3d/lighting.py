@@ -7,7 +7,7 @@ from config import (
     DEFAULT_LIGHT_Z,
 )
 from data import update_scene_setting
-from ui_3d.scene_utils import clamp_value
+from ui_3d.utils.scene_utils import clamp_value
 
 
 def apply_light_mode(

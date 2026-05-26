@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from config import MAX_APPLIANCE_HEIGHT, MAX_APPLIANCE_SIZE, MIN_APPLIANCE_SIZE
 from ui_3d.features.entities.chart import ChartEntity
 from ui_3d.features.entities.shared import BaseEntity
-from ui_3d.scene_utils import clamp_value
+from ui_3d.floor_mesh import normalize_texture_mode
+from ui_3d.utils.scene_utils import clamp_value
 from ui_3d.utils.geometry import clamp_appliance_to_room
 
 if TYPE_CHECKING:
@@ -33,6 +35,72 @@ class ApplianceEntity(BaseEntity):
         if self.room is None:
             return self["x"], self["z"]
         return self.room["x"] + self["x"], self.room["z"] + self["z"]
+
+    def compact_texture_name(self) -> str:
+        value = self.get("side_texture")
+        if not value:
+            return "no texture"
+        return value.replace("\\", "/").rsplit("/", 1)[-1]
+
+    def detail_text(self, room: RoomEntity | dict | None = None) -> str:
+        room = room or self.room
+        room_name = room["room_name"] if room else "Sem comodo"
+        self["side_texture_mode"] = normalize_texture_mode(
+            self.get("side_texture_mode")
+        )
+        return (
+            f"{self['name']}\n"
+            f"Comodo: {room_name}\n"
+            f"Consumo: {self['monthly_kwh']:.1f} kWh/mes\n"
+            f"Potencia: {self['power_watts']:.0f} W\n"
+            f"Horas/dia: {self['hours_per_day']:.1f}\n"
+            f"Pos: X {self['x']:.2f}, Z {self['z']:.2f}\n"
+            f"Dims: {self['width']:.2f} x {self['depth']:.2f} x {self['height']:.2f} m\n"
+            f"Cor: {self.get('color') or 'consumo'}\n"
+            f"Textura: {self.get('side_texture') or 'sem textura'}\n"
+            f"Modo textura: {self['side_texture_mode']}"
+        )
+
+    def info_text(self, room: RoomEntity | dict | None = None) -> str:
+        room = room or self.room
+        room_name = room["room_name"] if room else "Sem comodo"
+        self["side_texture_mode"] = normalize_texture_mode(
+            self.get("side_texture_mode")
+        )
+        return (
+            "Usage\n"
+            f"Room: {room_name}\n"
+            f"Energy: {self['monthly_kwh']:.1f} kWh/mes\n"
+            f"Power: {self['power_watts']:.0f} W\n"
+            f"Hours/day: {self['hours_per_day']:.1f}\n\n"
+            "Engine\n"
+            f"Position: X {self['x']:.2f}, Z {self['z']:.2f}\n"
+            f"Size: {self['width']:.2f} x {self['depth']:.2f} x {self['height']:.2f} m\n"
+            f"Color: {self.get('color') or 'usage heat'}\n"
+            f"Texture: {self.compact_texture_name()}\n"
+            f"Texture mode: {self['side_texture_mode']}\n\n"
+            "E closes this panel. N changes texture mode when close."
+        )
+
+    @staticmethod
+    def focused_view(appliance_views: list[dict], camera) -> dict | None:
+        best_view = None
+        best_dot = 0.78
+        forward = camera.forward
+        camera_pos = camera.world_position
+        for view in appliance_views:
+            entity = view["entity"]
+            dx = entity.world_x - camera_pos.x
+            dy = entity.world_y - camera_pos.y
+            dz = entity.world_z - camera_pos.z
+            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if distance > 3.2 or distance <= 0.001:
+                continue
+            dot = (dx * forward.x + dy * forward.y + dz * forward.z) / distance
+            if dot > best_dot:
+                best_dot = dot
+                best_view = view
+        return best_view
 
     def clamp_to_room(self, room: RoomEntity | dict | None = None) -> None:
         target_room = room or self.room
@@ -150,10 +218,23 @@ class ApplianceEntity(BaseEntity):
         view["height_handle"].position = (world_x, height + 0.24, world_z)
         self.chart.sync_view(view, editing)
 
+    def refresh_chart_view(
+        self,
+        view: dict | None = None,
+        *,
+        np_module,
+        max_device_kwh: float,
+        editing: bool = False,
+    ) -> None:
+        self.chart.refresh_height(
+            view, np_module=np_module, max_device_kwh=max_device_kwh
+        )
+        self.sync_view(view, editing)
+
     def set_edit_enabled(self, view: dict | None, enabled: bool, charts_visible: bool) -> None:
-        view = view or self.view
+        view = self.current_view(view)
         if view is None:
             return
-        view["entity"].collision = enabled
-        self.set_node_interaction((view["handle"], view["height_handle"]), enabled)
+        self.set_view_nodes_collision(view, ("entity",), enabled)
+        self.set_view_nodes_interaction(view, ("handle", "height_handle"), enabled)
         self.chart.set_visible(view, (not enabled) and charts_visible)

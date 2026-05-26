@@ -28,10 +28,40 @@ class BaseEntity(MutableMapping[str, Any]):
             self.nodes.setdefault(role, []).append(node)
         node.scene_entity = self
 
+    def current_view(self, view: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        return view or self.view
+
+    def view_nodes(self, view: dict[str, Any] | None, *keys: str) -> tuple[Any, ...]:
+        view = self.current_view(view)
+        if view is None:
+            return ()
+        return tuple(view[key] for key in keys if key in view)
+
     def set_node_interaction(self, nodes, enabled: bool) -> None:
         for node in nodes:
             node.enabled = enabled
             node.collision = enabled
+
+    def set_view_nodes_enabled(
+        self, view: dict[str, Any] | None, keys: tuple[str, ...], enabled: bool
+    ) -> None:
+        for node in self.view_nodes(view, *keys):
+            node.enabled = enabled
+
+    def set_view_nodes_collision(
+        self, view: dict[str, Any] | None, keys: tuple[str, ...], enabled: bool
+    ) -> None:
+        for node in self.view_nodes(view, *keys):
+            node.collision = enabled
+
+    def set_view_nodes_interaction(
+        self, view: dict[str, Any] | None, keys: tuple[str, ...], enabled: bool
+    ) -> None:
+        self.set_node_interaction(self.view_nodes(view, *keys), enabled)
+
+    def view_node_is_dragging(self, view: dict[str, Any] | None, key: str) -> bool:
+        nodes = self.view_nodes(view, key)
+        return bool(nodes and getattr(nodes[0], "dragging", False))
 
     def as_dict(self) -> dict[str, Any]:
         return self.data

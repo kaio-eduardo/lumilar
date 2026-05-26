@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from config import DEFAULT_ROOM_COLOR
-from ui_3d.scene_utils import blend_rgb, parse_hex_color
+from ui_3d.utils.scene_utils import blend_rgb, parse_hex_color
 
 
 def heat_color(color, amount: float):
@@ -45,7 +45,7 @@ def room_name_scale(room: dict, editing: bool) -> float:
 def appliance_name_scale(appliance: dict, editing: bool) -> float:
     longest = max((len(part) for part in appliance["name"].split()), default=1)
     footprint = max(appliance["width"], appliance["depth"])
-    fit_by_size = max(1.05, footprint * 2.20)
-    fit_by_text = 10.0 / max(5.0, longest)
-    base = max(0.98, min(1.85, fit_by_size, fit_by_text))
-    return base * (1.34 if editing else 1.26)
+    fit_by_size = max(1.20, footprint * 2.55)
+    fit_by_text = 11.0 / max(5.0, longest)
+    base = max(1.12, min(2.10, fit_by_size, fit_by_text))
+    return base * (1.42 if editing else 1.34)

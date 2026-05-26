@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from config import DEFAULT_MAIN_FLOOR_TEXTURE, DEFAULT_ROOM_TEXTURE, DEFAULT_SKY_COLOR
 from ui_3d.floor_mesh import normalize_texture_mode
-from ui_3d.scene_utils import parse_hex_color, texture_scale_for_mode
+from ui_3d.utils.scene_utils import parse_hex_color, texture_scale_for_mode
 from ui_3d.utils.appearance import appliance_color, brighten, heat_color, room_floor_color
 
 

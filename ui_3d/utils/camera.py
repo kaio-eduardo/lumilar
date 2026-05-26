@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 
 from config import WALK_EYE_HEIGHT, WALK_SPEED, WALK_TURN_SPEED
-from ui_3d.scene_utils import clamp_value
+from ui_3d.utils.scene_utils import clamp_value
 
 
 class SceneCameraController:

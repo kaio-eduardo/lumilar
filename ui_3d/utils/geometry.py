@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 
 from config import MIN_ROOM_SIZE, ROOM_BOUNDARY_PADDING
-from ui_3d.scene_utils import clamp_value
+from ui_3d.utils.scene_utils import clamp_value
 
 
 RoomState = tuple[float, float, float, float]

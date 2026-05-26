@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from data import consumption_color_name
 from ui_3d.features.entities.appliance import ApplianceEntity
 from ui_3d.features.entities.shared import BaseEntity
 from ui_3d.floor_mesh import normalize_texture_mode
@@ -46,6 +47,24 @@ class RoomEntity(BaseEntity):
 
     def overlaps_other(self, rooms: list[dict]) -> bool:
         return room_overlaps_other(self, rooms)
+
+    def detail_text(self) -> str:
+        appliance_lines = self["appliances"] or ["Sem eletrodomesticos cadastrados."]
+        self["floor_texture_mode"] = normalize_texture_mode(
+            self.get("floor_texture_mode")
+        )
+        return (
+            f"{self['room_name']}\n"
+            f"Total: {self['monthly_kwh']:.1f} kWh/mes\n"
+            f"Nivel: {consumption_color_name(self['monthly_kwh'])}\n"
+            f"Aparelhos: {len(self['appliance_items'])}\n"
+            f"Pos: X {self['x']:.2f}, Z {self['z']:.2f}\n"
+            f"Tamanho: {self['width']:.2f} x {self['depth']:.2f} m\n\n"
+            f"Cor: {self.get('color', '#c4d2e2')}\n"
+            f"Textura: {self.get('floor_texture') or 'sem textura'}\n"
+            f"Modo textura: {self['floor_texture_mode']}\n\n"
+            + "\n".join(appliance_lines[:8])
+        )
 
     def move_to(
         self, requested_x: float, requested_z: float, rooms: list[dict], previous_state
@@ -153,6 +172,6 @@ class RoomEntity(BaseEntity):
         view = view or self.view
         if view is None:
             return
-        view["floor"].collision = enabled
-        self.set_node_interaction((view["handle"],), enabled)
+        self.set_view_nodes_collision(view, ("floor",), enabled)
+        self.set_view_nodes_interaction(view, ("handle",), enabled)
         self.set_chart_visible(view, (not enabled) and charts_visible)

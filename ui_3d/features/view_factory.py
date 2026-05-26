@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from config import DEFAULT_ROOM_TEXTURE
-from ui_3d.features.energy_charts import chart_footprint, chart_value_text
 from ui_3d.utils.appearance import (
     appliance_color,
     appliance_name_scale,
@@ -29,7 +28,6 @@ class SceneViewFactory:
         max_device_kwh: float,
         set_entity_texture,
         enable_scene_lighting,
-        device_chart_height,
         is_editing,
         room_overlap_area,
         save_room_view,
@@ -52,7 +50,6 @@ class SceneViewFactory:
         self.max_device_kwh = max_device_kwh
         self.set_entity_texture = set_entity_texture
         self.enable_scene_lighting = enable_scene_lighting
-        self.device_chart_height = device_chart_height
         self.is_editing = is_editing
         self.room_overlap_area = room_overlap_area
         self.save_room_view = save_room_view
@@ -172,7 +169,7 @@ class SceneViewFactory:
         device_color = appliance_color(
             self.color, appliance, heat_color(self.color, usage_ratio)
         )
-        target_height = self.device_chart_height(appliance)
+        target_height = appliance.chart.height
         entity = make_draggable(
             self.Draggable,
             model="cube",
@@ -229,12 +226,7 @@ class SceneViewFactory:
             room_data=room,
             appliance_data=appliance,
         )
-        chart_width, chart_depth = chart_footprint(appliance)
-        segment_count = 8
-        segment_gap = 0.035
-        segment_height = max(
-            0.06, (target_height - segment_gap * (segment_count - 1)) / segment_count
-        )
+        chart_width, chart_depth = appliance.chart.footprint()
         chart_base = self.Entity(
             model="cube",
             position=(world_x, appliance["height"] + 0.115, world_z),
@@ -258,32 +250,44 @@ class SceneViewFactory:
         )
         value_panel = self.Entity(
             model="quad",
-            position=(world_x, appliance["height"] + 0.18 + target_height + 0.39, world_z),
-            scale=(0.84, 0.28),
-            color=self.color.rgba32(255, 255, 255, 235),
+            position=(world_x, appliance["height"] + 0.18 + target_height + 0.48, world_z),
+            scale=(1.55, 0.58),
+            color=self.color.rgba32(255, 255, 255, 255),
             billboard=True,
+            always_on_top=True,
+            render_queue=0,
             parent=self.scene,
         )
         kwh_label = self.Text(
-            text=chart_value_text(appliance),
-            position=(world_x, appliance["height"] + 0.18 + target_height + 0.34, world_z),
+            text=appliance.chart.value_text(),
+            position=(world_x, appliance["height"] + 0.18 + target_height + 0.36, world_z),
             origin=(0, 0),
-            scale=0.72 if not self.is_editing() else 0.82,
-            color=self.color.rgb32(17, 26, 39),
+            scale=1.56 if not self.is_editing() else 1.68,
+            color=self.color.rgb32(0, 0, 0),
             billboard=True,
             always_on_top=True,
-            render_queue=2,
+            render_queue=10,
+            parent=self.scene,
+        )
+        name_panel = self.Entity(
+            model="quad",
+            position=(world_x, appliance["height"] + 0.34, world_z),
+            scale=(max(0.76, min(1.60, len(appliance["name"]) * 0.095)), 0.34),
+            color=self.color.rgba32(255, 255, 255, 255),
+            billboard=True,
+            always_on_top=True,
+            render_queue=0,
             parent=self.scene,
         )
         label = self.Text(
             text=appliance["name"],
-            position=(world_x, appliance["height"] + 0.18 + target_height + 0.70, world_z),
+            position=(world_x, appliance["height"] + 0.31, world_z),
             origin=(0, 0),
-            scale=appliance_name_scale(appliance, self.is_editing()),
-            color=self.color.rgb32(255, 255, 255),
+            scale=appliance_name_scale(appliance, self.is_editing()) * 1.08,
+            color=self.color.rgb32(0, 0, 0),
             billboard=True,
             always_on_top=True,
-            render_queue=2,
+            render_queue=10,
             parent=self.scene,
         )
         view = {
@@ -293,6 +297,7 @@ class SceneViewFactory:
             "handle": handle,
             "height_handle": height_handle,
             "label": label,
+            "name_panel": name_panel,
             "kwh_label": kwh_label,
             "value_panel": value_panel,
             "chart_base": chart_base,
@@ -327,18 +332,14 @@ class SceneViewFactory:
         chart_width: float,
         chart_depth: float,
     ) -> list:
-        segment_count = 8
-        segment_gap = 0.035
-        segment_height = max(
-            0.06, (target_height - segment_gap * (segment_count - 1)) / segment_count
-        )
+        segment_height = appliance.chart.segment_height(target_height)
         appliance_bars = []
-        for segment in range(segment_count):
-            segment_ratio = segment / max(1, segment_count - 1)
+        for segment in range(appliance.chart.segment_count):
+            segment_ratio = segment / max(1, appliance.chart.segment_count - 1)
             heat = min(1.0, usage_ratio * 0.65 + segment_ratio * 0.35)
             red, green, blue = heat_color(self.color, heat).rgb32
             segment_color = self.color.rgba32(red, green, blue, 210)
-            segment_y = (segment + 0.5) * (segment_height + segment_gap)
+            segment_y = (segment + 0.5) * (segment_height + appliance.chart.segment_gap)
             bar = self.Entity(
                 model="cube",
                 position=(world_x, appliance["height"] + 0.18 + segment_y, world_z),
