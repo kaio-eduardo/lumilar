@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from config import LOW_LIMIT_KWH, MEDIUM_LIMIT_KWH
 from ui_3d.features.entities.shared import BaseEntity
-from ui_3d.utils.appearance import appliance_name_scale
+from ui_3d.utils.appearance import appliance_name_scale, heat_color
 
 if TYPE_CHECKING:
     from ui_3d.features.entities.appliance import ApplianceEntity
@@ -60,6 +60,14 @@ class ChartEntity(BaseEntity):
     def value_text(self) -> str:
         return f"{self.appliance['monthly_kwh']:.1f} kWh/mo\n{self.usage_level()}"
 
+    def usage_ratio(self, max_device_kwh: float) -> float:
+        if max_device_kwh <= 0:
+            return 0.0
+        return max(0.0, min(1.0, self.appliance["monthly_kwh"] / max_device_kwh))
+
+    def text_color(self, color, max_device_kwh: float):
+        return heat_color(color, self.usage_ratio(max_device_kwh))
+
     def set_visible(self, view: dict | None = None, visible: bool = True) -> None:
         view = self.current_view(view)
         if view is None:
@@ -68,12 +76,44 @@ class ChartEntity(BaseEntity):
             bar.enabled = visible
         self.set_view_nodes_enabled(view, self.visible_node_keys, visible)
 
+    def animate_toggle_in(
+        self,
+        invoke_fn,
+        curve_obj,
+        view: dict | None = None,
+        start_index: int = 0,
+    ) -> int:
+        view = self.current_view(view)
+        if view is None:
+            return start_index
+        nodes = [
+            *self.view_nodes(view, *self.visible_node_keys),
+            *view["bars"],
+        ]
+        lift_offset = 0.34
+        index = start_index
+        for node in nodes:
+            if not hasattr(node, "animate_y"):
+                continue
+            target_y = node.y
+            node.y = target_y - lift_offset
+            invoke_fn(
+                node.animate_y,
+                target_y,
+                duration=0.38,
+                curve=curve_obj.out_expo,
+                delay=index * 0.01,
+            )
+            index += 1
+        return index
+
     def refresh_height(
         self,
         view: dict | None = None,
         *,
         np_module=None,
         max_device_kwh: float | None = None,
+        color=None,
     ) -> float:
         view = self.current_view(view)
         if view is None:
@@ -95,6 +135,8 @@ class ChartEntity(BaseEntity):
             bar.target_y = (segment + 0.5) * (segment_height + self.segment_gap)
             bar.scale_y = segment_height
         view["kwh_label"].text = self.value_text()
+        if color is not None and max_device_kwh is not None:
+            view["kwh_label"].color = self.text_color(color, max_device_kwh)
         return target_height
 
     def sync_view(self, view: dict | None = None, editing: bool = False) -> None:
@@ -129,7 +171,7 @@ class ChartEntity(BaseEntity):
             bar.color = bar.default_color
         view["kwh_label"].position = (
             world_x,
-            chart_base_y + view["height"] + 0.36,
+            chart_base_y + view["height"] + 0.48,
             world_z,
         )
         if "value_panel" in view:
@@ -138,7 +180,7 @@ class ChartEntity(BaseEntity):
                 chart_base_y + view["height"] + 0.48,
                 world_z,
             )
-            view["value_panel"].scale = (1.55, 0.58)
+            view["value_panel"].scale = (1.72, 0.66)
             view["value_panel"].render_queue = 0
         if "name_panel" in view:
             view["name_panel"].position = (
@@ -157,7 +199,7 @@ class ChartEntity(BaseEntity):
             world_z,
         )
         view["label"].scale = appliance_name_scale(appliance, editing) * 1.08
-        view["kwh_label"].scale = 1.68 if editing else 1.56
+        view["kwh_label"].scale = 1.88 if editing else 1.74
         view["label"].render_queue = 10
         view["kwh_label"].render_queue = 10
 
@@ -207,3 +249,13 @@ class ChartEntity(BaseEntity):
         index = 0
         for view in appliance_views:
             index = view["data"].chart.animate(invoke_fn, curve_obj, view, index)
+
+    @classmethod
+    def animate_toggle_views(
+        cls, appliance_views: list[dict], invoke_fn, curve_obj
+    ) -> None:
+        index = 0
+        for view in appliance_views:
+            index = view["data"].chart.animate_toggle_in(
+                invoke_fn, curve_obj, view, index
+            )

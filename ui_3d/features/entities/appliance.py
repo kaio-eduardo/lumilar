@@ -224,10 +224,11 @@ class ApplianceEntity(BaseEntity):
         *,
         np_module,
         max_device_kwh: float,
+        color=None,
         editing: bool = False,
     ) -> None:
         self.chart.refresh_height(
-            view, np_module=np_module, max_device_kwh=max_device_kwh
+            view, np_module=np_module, max_device_kwh=max_device_kwh, color=color
         )
         self.sync_view(view, editing)
 

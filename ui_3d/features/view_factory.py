@@ -251,7 +251,7 @@ class SceneViewFactory:
         value_panel = self.Entity(
             model="quad",
             position=(world_x, appliance["height"] + 0.18 + target_height + 0.48, world_z),
-            scale=(1.55, 0.58),
+            scale=(1.72, 0.66),
             color=self.color.rgba32(255, 255, 255, 255),
             billboard=True,
             always_on_top=True,
@@ -260,10 +260,10 @@ class SceneViewFactory:
         )
         kwh_label = self.Text(
             text=appliance.chart.value_text(),
-            position=(world_x, appliance["height"] + 0.18 + target_height + 0.36, world_z),
+            position=(world_x, appliance["height"] + 0.18 + target_height + 0.48, world_z),
             origin=(0, 0),
-            scale=1.56 if not self.is_editing() else 1.68,
-            color=self.color.rgb32(0, 0, 0),
+            scale=1.74 if not self.is_editing() else 1.88,
+            color=appliance.chart.text_color(self.color, self.max_device_kwh),
             billboard=True,
             always_on_top=True,
             render_queue=10,

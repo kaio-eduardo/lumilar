@@ -654,6 +654,7 @@ def run_3d_view() -> None:
                     appliance_view,
                     np_module=np,
                     max_device_kwh=max_device_kwh,
+                    color=color,
                     editing=is_editing(),
                 )
             sync_room_view(view)
@@ -745,6 +746,8 @@ def run_3d_view() -> None:
     def toggle_charts() -> None:
         camera_state["charts_visible"] = not camera_state["charts_visible"]
         restore_all_charts()
+        if camera_state["charts_visible"] and camera_state["mode"] != "edit":
+            ChartEntity.animate_toggle_views(appliance_views, invoke, curve)
 
     def toggle_device_info() -> None:
         if hud.device_info_open():
