@@ -5,17 +5,11 @@ import atexit
 import math
 
 from config import (
-    LOW_LIMIT_KWH,
     MAX_APPLIANCE_HEIGHT,
     MAX_APPLIANCE_SIZE,
-    MEDIUM_LIMIT_KWH,
     MIN_APPLIANCE_SIZE,
     MIN_ROOM_SIZE,
     DEFAULT_MAIN_FLOOR_TEXTURE,
-    DEFAULT_LIGHT_ENABLED,
-    DEFAULT_LIGHT_X,
-    DEFAULT_LIGHT_Y,
-    DEFAULT_LIGHT_Z,
     DEFAULT_ROOM_COLOR,
     DEFAULT_ROOM_TEXTURE,
     DEFAULT_TEXTURE_MODE,
@@ -41,7 +35,11 @@ from data import (
     update_scene_setting,
 )
 from ui_3d.data_builder import build_visualization_data
-from ui_3d.lighting import apply_light_mode
+from ui_3d.energy_charts import chart_footprint, chart_value_text
+from ui_3d.energy_charts import device_chart_height as chart_height_for_device
+from ui_3d.floor_mesh import TEXTURE_MODES, make_room_floor_model, normalize_texture_mode
+from ui_3d.hud import SceneHud
+from ui_3d.lighting import SceneLightController
 from ui_3d.scene_utils import (
     blend_rgb,
     clamp_value,
@@ -102,115 +100,11 @@ def run_3d_view() -> None:
     )
     camera.fov = 60
 
-    ambient_light = AmbientLight(color=color.rgba32(92, 98, 108, 255))
-    sun = DirectionalLight(shadow_map_resolution=(2048, 2048), shadows=True)
     PointLight = getattr(ursina_module, "PointLight", DirectionalLight)
-    source_light = PointLight()
-    source_light.parent = scene
-    source_light.color = color.rgba32(255, 244, 216, 255)
-    ambient_with_shadows = color.rgba32(92, 98, 108, 255)
-    ambient_without_shadows = color.rgba32(205, 205, 198, 255)
-    direct_light_color = color.rgba32(255, 244, 216, 255)
-    disabled_light_color = color.rgba32(0, 0, 0, 0)
     shadow_shader = lit_with_shadows_shader
     no_shadow_shader = unlit_shader
     shadow_lit_entities = []
-    light_height_handle_offset = 0.62
-
-    hud_left_bg = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(-0.555, 0.415, 0.09),
-        scale=(0.62, 0.15),
-        color=color.rgba32(13, 19, 28, 218),
-    )
-    hud_right_bg = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(0.595, 0.325, 0.09),
-        scale=(0.46, 0.32),
-        color=color.rgba32(13, 19, 28, 226),
-    )
-    hud_left_accent = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(-0.84, 0.415, 0.08),
-        scale=(0.010, 0.10),
-        color=color.rgb32(105, 195, 255),
-    )
-    hud_right_accent = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(0.385, 0.325, 0.08),
-        scale=(0.010, 0.20),
-        color=color.rgb32(105, 195, 255),
-    )
-    title = Text(
-        text="Lumilar",
-        position=(-0.84, 0.465, -0.02),
-        scale=1.06,
-        color=color.rgb32(245, 247, 250),
-    )
-    info = Text(
-        text="Modo passeio: mouse olha, W/A/S/D andam, E inspeciona aparelho, Tab edita.",
-        position=(-0.84, 0.405, -0.02),
-        scale=0.68,
-        color=color.rgb32(216, 225, 236),
-    )
-    detail = Text(
-        text="",
-        position=(0.385, 0.445, -0.02),
-        scale=0.62,
-        color=color.rgb32(245, 247, 250),
-    )
-    inspect_prompt_bg = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(0, -0.405, 0.07),
-        scale=(0.42, 0.072),
-        color=color.rgba32(13, 19, 28, 225),
-        enabled=False,
-    )
-    inspect_prompt_text = Text(
-        parent=camera.ui,
-        text="E  Inspecionar aparelho",
-        position=(-0.175, -0.421, -0.02),
-        scale=0.72,
-        color=color.rgb32(245, 247, 250),
-        enabled=False,
-    )
-    device_info_panel = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(0, 0.02, 0.05),
-        scale=(0.68, 0.46),
-        color=color.rgba32(10, 16, 24, 242),
-        enabled=False,
-    )
-    device_info_accent = Entity(
-        parent=camera.ui,
-        model="quad",
-        position=(-0.332, 0.01, 0.05),
-        scale=(0.012, 0.40),
-        color=color.rgb32(105, 195, 255),
-        enabled=False,
-    )
-    device_info_title = Text(
-        parent=camera.ui,
-        text="",
-        position=(-0.285, 0.185, -0.02),
-        scale=1.0,
-        color=color.rgb32(255, 255, 255),
-        enabled=False,
-    )
-    device_info_text = Text(
-        parent=camera.ui,
-        text="",
-        position=(-0.285, 0.105, -0.02),
-        scale=0.72,
-        color=color.rgb32(220, 231, 242),
-        enabled=False,
-    )
+    hud = SceneHud(Entity, Text, camera, color)
 
     if not data:
         Text(
@@ -256,7 +150,7 @@ def run_3d_view() -> None:
         "#a98bd1",
     )
     texture_palette = TEXTURE_PRESETS
-    texture_modes = ("repeat", "stretch")
+    texture_modes = TEXTURE_MODES
     sky_color_palette = SKY_COLOR_PRESETS
     walk_mouse_sensitivity = 70.0
     failed_textures = set()
@@ -273,94 +167,8 @@ def run_3d_view() -> None:
     def set_entity_texture(entity, value: str) -> None:
         apply_entity_texture(entity, value, load_texture, failed_textures)
 
-    def normalize_texture_mode(value: str | None) -> str:
-        value = (value or DEFAULT_TEXTURE_MODE).strip().lower()
-        return value if value in texture_modes else DEFAULT_TEXTURE_MODE
-
-    def room_texture_repeat_scale(room: dict) -> tuple[float, float]:
-        return (max(1, round(room["width"])), max(1, round(room["depth"])))
-
     def room_floor_model(room: dict):
-        u_scale, v_scale = (
-            (1, 1)
-            if normalize_texture_mode(room.get("floor_texture_mode")) == "stretch"
-            else room_texture_repeat_scale(room)
-        )
-        vertices = [
-            (-0.5, 0.5, -0.5),
-            (-0.5, 0.5, 0.5),
-            (0.5, 0.5, 0.5),
-            (0.5, 0.5, -0.5),
-            (-0.5, -0.5, -0.5),
-            (0.5, -0.5, -0.5),
-            (0.5, -0.5, 0.5),
-            (-0.5, -0.5, 0.5),
-            (-0.5, -0.5, 0.5),
-            (0.5, -0.5, 0.5),
-            (0.5, 0.5, 0.5),
-            (-0.5, 0.5, 0.5),
-            (0.5, -0.5, -0.5),
-            (-0.5, -0.5, -0.5),
-            (-0.5, 0.5, -0.5),
-            (0.5, 0.5, -0.5),
-            (-0.5, -0.5, -0.5),
-            (-0.5, -0.5, 0.5),
-            (-0.5, 0.5, 0.5),
-            (-0.5, 0.5, -0.5),
-            (0.5, -0.5, 0.5),
-            (0.5, -0.5, -0.5),
-            (0.5, 0.5, -0.5),
-            (0.5, 0.5, 0.5),
-        ]
-        triangles = [
-            (0, 1, 2),
-            (0, 2, 3),
-            (4, 5, 6),
-            (4, 6, 7),
-            (8, 9, 10),
-            (8, 10, 11),
-            (12, 13, 14),
-            (12, 14, 15),
-            (16, 17, 18),
-            (16, 18, 19),
-            (20, 21, 22),
-            (20, 22, 23),
-        ]
-        uvs = [
-            (0, 0),
-            (0, v_scale),
-            (u_scale, v_scale),
-            (u_scale, 0),
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-        ]
-        normals = (
-            [(0, 1, 0)] * 4
-            + [(0, -1, 0)] * 4
-            + [(0, 0, 1)] * 4
-            + [(0, 0, -1)] * 4
-            + [(-1, 0, 0)] * 4
-            + [(1, 0, 0)] * 4
-        )
-        return Mesh(vertices=vertices, triangles=triangles, uvs=uvs, normals=normals)
+        return make_room_floor_model(room, Mesh)
 
     def enable_scene_lighting(entity) -> None:
         shadow_lit_entities.append(entity)
@@ -418,62 +226,20 @@ def run_3d_view() -> None:
     )
     enable_scene_lighting(base)
     set_entity_texture(base, scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE))
-
-    def setting_float(key: str, fallback: str) -> float:
-        try:
-            return float(scene_settings.get(key, fallback))
-        except (TypeError, ValueError):
-            return float(fallback)
-
-    light_state = {
-        "enabled": scene_settings.get("light_enabled", DEFAULT_LIGHT_ENABLED) != "0",
-        "x": setting_float("light_x", DEFAULT_LIGHT_X),
-        "y": setting_float("light_y", DEFAULT_LIGHT_Y),
-        "z": setting_float("light_z", DEFAULT_LIGHT_Z),
-    }
-
-    light_marker = Draggable(
-        model="sphere",
-        position=(light_state["x"], light_state["y"], light_state["z"]),
-        scale=(0.34, 0.34, 0.34),
-        color=color.rgb32(255, 224, 105),
-        collider="sphere",
-        parent=scene,
-        plane_direction=(0, 1, 0),
-        lock=(0, 1, 0),
-        step=(0.05, 0, 0.05),
-        enabled=False,
-    )
-    light_marker.default_color = color.rgb32(255, 224, 105)
-    light_marker.hover_color = color.rgb32(255, 243, 165)
-    light_marker.disabled_color = color.rgb32(120, 120, 120)
-    light_marker.edit_type = "light_source"
-
-    light_height_handle = Draggable(
-        model="cube",
-        position=(
-            light_state["x"] + light_height_handle_offset,
-            light_state["y"] + 0.35,
-            light_state["z"] + light_height_handle_offset,
-        ),
-        scale=(0.18, 0.18, 0.18),
-        color=color.rgb32(255, 244, 170),
-        collider="box",
-        parent=scene,
-        plane_direction=(0, 0, 1),
-        lock=(1, 0, 1),
-        step=(0, 0.10, 0),
-        enabled=False,
-    )
-    light_height_handle.default_color = color.rgb32(255, 244, 170)
-    light_height_handle.hover_color = color.rgb32(255, 255, 220)
-    light_height_handle.edit_type = "light_height"
-    shadow_bounds_box = Entity(
-        model="cube",
-        position=(scene_frame["center_x"], 2.2, scene_frame["center_z"]),
-        scale=(scene_frame["width"] + 2.0, 5.0, scene_frame["depth"] + 2.0),
-        visible=False,
-        parent=scene,
+    light_controller = SceneLightController(
+        AmbientLight=AmbientLight,
+        DirectionalLight=DirectionalLight,
+        Draggable=Draggable,
+        Entity=Entity,
+        PointLight=PointLight,
+        Vec3=Vec3,
+        color=color,
+        scene=scene,
+        scene_frame=scene_frame,
+        scene_settings=scene_settings,
+        shadow_lit_entities=shadow_lit_entities,
+        shadow_shader=shadow_shader,
+        no_shadow_shader=no_shadow_shader,
     )
 
     def aim_edit_camera() -> None:
@@ -522,66 +288,31 @@ def run_3d_view() -> None:
     def room_floor_color(room: dict):
         return color.rgb32(*hex_to_rgb(room.get("color", DEFAULT_ROOM_COLOR)))
 
-    def chart_footprint(appliance: dict) -> tuple[float, float]:
-        return (
-            max(0.12, appliance["width"] * 0.72),
-            max(0.12, appliance["depth"] * 0.72),
-        )
-
     def appliance_footprint(appliance: dict) -> float:
         return max(appliance["width"], appliance["depth"])
 
     def device_chart_height(appliance: dict) -> float:
-        return float(
-            np.interp(
-                [appliance["monthly_kwh"]],
-                [0, max_device_kwh],
-                [0.35, 3.8],
-            )[0]
-        )
+        return chart_height_for_device(np, appliance, max_device_kwh)
 
     def room_name_scale(room: dict) -> float:
         longest = max((len(part) for part in room["room_name"].split()), default=1)
         fit_by_width = room["width"] / max(1.6, longest * 0.28)
-        fit_by_depth = room["depth"] * 0.48
-        return max(0.42, min(1.45, fit_by_width, fit_by_depth))
+        fit_by_depth = room["depth"] * 0.58
+        return max(0.58, min(1.65, fit_by_width, fit_by_depth))
 
     def appliance_name_scale(appliance: dict) -> float:
         longest = max((len(part) for part in appliance["name"].split()), default=1)
         fit_by_size = appliance_footprint(appliance) * 1.15
-        fit_by_text = 5.4 / max(5.0, longest)
-        return max(0.34, min(0.82, fit_by_size, fit_by_text))
+        fit_by_text = 6.2 / max(5.0, longest)
+        return max(0.48, min(1.02, fit_by_size, fit_by_text))
 
     def room_label_scale(room: dict) -> float:
-        multiplier = 1.32 if camera_state["mode"] == "edit" else 0.78
+        multiplier = 1.45 if camera_state["mode"] == "edit" else 1.08
         return room_name_scale(room) * multiplier
 
     def appliance_label_scale(appliance: dict) -> float:
-        multiplier = 1.35 if camera_state["mode"] == "edit" else 0.72
+        multiplier = 1.40 if camera_state["mode"] == "edit" else 1.02
         return appliance_name_scale(appliance) * multiplier
-
-    def panel_size_for_text(text_value: str, scale: float, minimum: tuple[float, float]) -> tuple[float, float]:
-        if hasattr(scale, "x"):
-            scale = scale.x
-        lines = text_value.splitlines() or [""]
-        longest = max(len(line) for line in lines)
-        width = max(minimum[0], min(0.82, longest * scale * 0.010 + 0.09))
-        height = max(minimum[1], min(0.78, len(lines) * scale * 0.033 + 0.08))
-        return (width, height)
-
-    def sync_hud_panels() -> None:
-        left_width, left_height = panel_size_for_text(
-            f"{title.text}\n{info.text}", info.scale, (0.54, 0.13)
-        )
-        hud_left_bg.scale = (left_width, left_height)
-        hud_left_bg.position = (-0.84 + left_width / 2 - 0.02, 0.415, 0.09)
-        hud_left_accent.position = (-0.84 - 0.028, 0.415, 0.08)
-        hud_left_accent.scale = (0.010, max(0.08, left_height - 0.045))
-        right_width, right_height = panel_size_for_text(detail.text, detail.scale, (0.40, 0.20))
-        hud_right_bg.scale = (right_width, right_height)
-        hud_right_bg.position = (0.385 + right_width / 2 - 0.02, 0.445 - right_height / 2 + 0.02, 0.09)
-        hud_right_accent.position = (0.385 - 0.028, 0.445 - right_height / 2 + 0.02, 0.08)
-        hud_right_accent.scale = (0.010, max(0.12, right_height - 0.045))
 
     def select_room(item: dict) -> None:
         appliance_lines = item["appliances"] or ["Sem eletrodomesticos cadastrados."]
@@ -596,7 +327,7 @@ def run_3d_view() -> None:
             apply_room_texture(view)
         selected["kind"] = "room"
         selected["view"] = item
-        detail.text = (
+        hud.set_detail(
             f"{item['room_name']}\n"
             f"Total: {item['monthly_kwh']:.1f} kWh/mes\n"
             f"Nivel: {consumption_color_name(item['monthly_kwh'])}\n"
@@ -608,7 +339,6 @@ def run_3d_view() -> None:
             f"Modo textura: {item['floor_texture_mode']}\n\n"
             + "\n".join(appliance_lines[:8])
         )
-        sync_hud_panels()
 
     def select_appliance(appliance: dict, room: dict) -> None:
         appliance["side_texture_mode"] = normalize_texture_mode(
@@ -616,7 +346,7 @@ def run_3d_view() -> None:
         )
         selected["kind"] = "appliance"
         selected["view"] = appliance
-        detail.text = (
+        hud.set_detail(
             f"{appliance['name']}\n"
             f"Comodo: {room['room_name']}\n"
             f"Consumo: {appliance['monthly_kwh']:.1f} kWh/mes\n"
@@ -628,7 +358,6 @@ def run_3d_view() -> None:
             f"Textura: {appliance.get('side_texture') or 'sem textura'}\n"
             f"Modo textura: {appliance['side_texture_mode']}"
         )
-        sync_hud_panels()
 
     def refresh_selected_detail() -> None:
         if selected["kind"] == "room" and selected["view"]:
@@ -672,10 +401,7 @@ def run_3d_view() -> None:
         )
 
     def close_device_info() -> None:
-        device_info_panel.enabled = False
-        device_info_accent.enabled = False
-        device_info_title.enabled = False
-        device_info_text.enabled = False
+        hud.close_device_info()
 
     def focused_appliance_view() -> dict | None:
         best_view = None
@@ -701,137 +427,29 @@ def run_3d_view() -> None:
         if not view:
             return
         select_appliance(view["data"], view["room"])
-        device_info_title.text = view["data"]["name"]
-        device_info_text.text = format_appliance_info(view["data"], view["room"])
-        panel_width, panel_height = panel_size_for_text(
-            f"{device_info_title.text}\n{device_info_text.text}",
-            device_info_text.scale,
-            (0.62, 0.40),
+        hud.show_device_info(
+            view["data"]["name"], format_appliance_info(view["data"], view["room"])
         )
-        panel_width = min(0.78, max(0.62, panel_width))
-        panel_height = min(0.58, max(0.40, panel_height))
-        device_info_panel.scale = (panel_width, panel_height)
-        device_info_accent.scale = (0.012, panel_height - 0.06)
-        device_info_accent.x = -panel_width / 2 + 0.018
-        device_info_title.x = -panel_width / 2 + 0.055
-        device_info_title.y = panel_height / 2 - 0.075
-        device_info_text.x = -panel_width / 2 + 0.055
-        device_info_text.y = panel_height / 2 - 0.155
-        device_info_panel.enabled = True
-        device_info_accent.enabled = True
-        device_info_title.enabled = True
-        device_info_text.enabled = True
 
     def update_inspect_prompt() -> None:
-        show_prompt = camera_state["mode"] == "walk" and not device_info_panel.enabled
-        if show_prompt:
-            view = focused_appliance_view()
-            show_prompt = view is not None
-            if view:
-                inspect_prompt_text.text = f"E  Inspecionar {view['data']['name']}"
-                width, _height = panel_size_for_text(inspect_prompt_text.text, inspect_prompt_text.scale, (0.34, 0.072))
-                inspect_prompt_bg.scale = (width, 0.072)
-                inspect_prompt_bg.position = (0, -0.405, 0.07)
-                inspect_prompt_text.position = (-width / 2 + 0.035, -0.421, -0.02)
-        inspect_prompt_bg.enabled = show_prompt
-        inspect_prompt_text.enabled = show_prompt
-
-    def light_bounds() -> tuple[float, float, float, float]:
-        reach = max(scene_frame["width"], scene_frame["depth"])
-        return (
-            scene_frame["center_x"] - reach,
-            scene_frame["center_x"] + reach,
-            scene_frame["center_z"] - reach,
-            scene_frame["center_z"] + reach,
-        )
-
-    def apply_scene_light() -> None:
-        min_x, max_x, min_z, max_z = light_bounds()
-        light_state["x"] = clamp_value(light_state["x"], min_x, max_x)
-        light_state["z"] = clamp_value(light_state["z"], min_z, max_z)
-        light_state["y"] = clamp_value(light_state["y"], 0.6, 8.0)
-        light_enabled = light_state["enabled"]
-        apply_light_mode(
-            light_enabled=light_enabled,
-            ambient_light=ambient_light,
-            ambient_with_shadows=ambient_with_shadows,
-            ambient_without_shadows=ambient_without_shadows,
-            source_light=source_light,
-            sun=sun,
-            direct_light_color=direct_light_color,
-            disabled_light_color=disabled_light_color,
-            shadow_lit_entities=shadow_lit_entities,
-            shadow_shader=shadow_shader,
-            no_shadow_shader=no_shadow_shader,
-        )
-        source_light.position = (light_state["x"], light_state["y"], light_state["z"])
-        sun.position = (light_state["x"], light_state["y"], light_state["z"])
-        light_marker.position = (light_state["x"], light_state["y"], light_state["z"])
-        light_height_handle.position = (
-            light_state["x"] + light_height_handle_offset,
-            light_state["y"] + 0.35,
-            light_state["z"] + light_height_handle_offset,
-        )
-        light_marker.color = (
-            light_marker.default_color if light_enabled else light_marker.disabled_color
-        )
-        target_x = scene_frame["center_x"]
-        target_z = scene_frame["center_z"]
-        shadow_bounds_box.position = (target_x, 2.2, target_z)
-        shadow_bounds_box.scale = (
-            scene_frame["width"] + 2.0,
-            5.0,
-            scene_frame["depth"] + 2.0,
-        )
-        sun.look_at(Vec3(target_x, 0, target_z))
-        if light_enabled:
-            sun.update_bounds(shadow_bounds_box)
-
-    def persist_scene_light() -> None:
-        update_scene_setting("light_enabled", "1" if light_state["enabled"] else "0")
-        update_scene_setting("light_x", f"{light_state['x']:.3f}")
-        update_scene_setting("light_y", f"{light_state['y']:.3f}")
-        update_scene_setting("light_z", f"{light_state['z']:.3f}")
+        if camera_state["mode"] != "walk" or hud.device_info_open():
+            hud.update_inspect_prompt(None)
+            return
+        view = focused_appliance_view()
+        hud.update_inspect_prompt(view["data"]["name"] if view else None)
 
     def select_light() -> None:
         selected["kind"] = "light"
-        selected["view"] = light_state
-        detail.text = (
-            "Luz da cena\n"
-            f"Estado: {'ligada' if light_state['enabled'] else 'desligada'}\n"
-            f"Origem: X {light_state['x']:.2f}, Y {light_state['y']:.2f}, Z {light_state['z']:.2f}\n"
-            "Arraste a esfera para X/Z e o cubo deslocado para altura."
-        )
-        sync_hud_panels()
-
-    def move_light_from_marker() -> None:
-        light_state["x"] = light_marker.x
-        light_state["z"] = light_marker.z
-        apply_scene_light()
-        if selected["kind"] == "light":
-            select_light()
-
-    def resize_light_from_handle() -> None:
-        light_state["y"] = light_height_handle.y - 0.35
-        apply_scene_light()
-        if selected["kind"] == "light":
-            select_light()
+        selected["view"] = light_controller.state
+        hud.set_detail(light_controller.detail_text())
 
     def toggle_scene_light() -> None:
-        light_state["enabled"] = not light_state["enabled"]
-        apply_scene_light()
-        persist_scene_light()
+        light_controller.toggle()
         select_light()
 
     def adjust_light_height(delta: float) -> None:
-        light_state["y"] = clamp_value(light_state["y"] + delta, 0.6, 8.0)
-        apply_scene_light()
-        persist_scene_light()
+        light_controller.adjust_height(delta)
         select_light()
-
-    light_marker.drop = persist_scene_light
-    light_height_handle.drop = persist_scene_light
-    apply_scene_light()
 
     def save_before_process_exit() -> None:
         if save_state["exiting"]:
@@ -1084,11 +702,7 @@ def run_3d_view() -> None:
             if getattr(view["height_handle"], "dragging", False):
                 resize_appliance_height_from_handle(view)
             save_appliance_view(view)
-        if getattr(light_marker, "dragging", False):
-            move_light_from_marker()
-        if getattr(light_height_handle, "dragging", False):
-            resize_light_from_handle()
-        persist_scene_light()
+        light_controller.persist_dragging()
 
     def quit_3d_view() -> None:
         if not save_state["exiting"]:
@@ -1314,6 +928,16 @@ def run_3d_view() -> None:
         view["height_handle"].position = (world_x, height + 0.24, world_z)
         chart_width, chart_depth = chart_footprint(appliance)
         chart_base_y = height + 0.18
+        if "chart_base" in view:
+            view["chart_base"].position = (world_x, chart_base_y - 0.065, world_z)
+            view["chart_base"].scale = (chart_width * 1.18, 0.055, chart_depth * 1.18)
+        if "chart_axis" in view:
+            view["chart_axis"].position = (
+                world_x + chart_width / 2 + 0.055,
+                chart_base_y + view["height"] / 2,
+                world_z + chart_depth / 2 + 0.055,
+            )
+            view["chart_axis"].scale = (0.035, max(0.25, view["height"]), 0.035)
         for bar in view["bars"]:
             bar.x = world_x
             bar.z = world_z
@@ -1326,9 +950,15 @@ def run_3d_view() -> None:
             chart_base_y + view["height"] + 0.34,
             world_z,
         )
+        if "value_panel" in view:
+            view["value_panel"].position = (
+                world_x,
+                chart_base_y + view["height"] + 0.39,
+                world_z,
+            )
         view["label"].position = (world_x, chart_base_y + view["height"] + 0.70, world_z)
         view["label"].scale = appliance_label_scale(appliance)
-        view["kwh_label"].scale = 0.48 if camera_state["mode"] == "walk" else 0.58
+        view["kwh_label"].scale = 0.58 if camera_state["mode"] == "walk" else 0.66
 
     def sync_room_view(view: dict) -> None:
         room = view["data"]
@@ -1354,7 +984,7 @@ def run_3d_view() -> None:
             sync_appliance_view(appliance_view)
         update_base_from_rooms()
         apply_main_floor_texture()
-        apply_scene_light()
+        light_controller.apply()
 
     def set_room_chart_visible(view: dict, visible: bool) -> None:
         view["top_label"].enabled = False
@@ -1363,7 +993,9 @@ def run_3d_view() -> None:
     def set_appliance_chart_visible(view: dict, visible: bool) -> None:
         for bar in view["bars"]:
             bar.enabled = visible
-        view["kwh_label"].enabled = visible
+        for key in ("chart_base", "chart_axis", "value_panel", "kwh_label", "label"):
+            if key in view:
+                view[key].enabled = visible
 
     def restore_all_charts() -> None:
         for room_view in room_views:
@@ -1489,7 +1121,7 @@ def run_3d_view() -> None:
             bar.target_height = segment_height
             bar.target_y = (segment + 0.5) * (segment_height + segment_gap)
             bar.scale_y = segment_height
-        view["kwh_label"].text = f"{appliance['monthly_kwh']:.1f} kWh"
+        view["kwh_label"].text = chart_value_text(appliance)
         sync_appliance_view(view)
 
     def sync_after_draggable_update(entity, callback, view: dict) -> None:
@@ -1559,17 +1191,35 @@ def run_3d_view() -> None:
         height_handle.appliance_data = appliance
         height_handle.room_data = room
         chart_width, chart_depth = chart_footprint(appliance)
-        segment_count = 7
-        segment_gap = 0.025
+        segment_count = 8
+        segment_gap = 0.035
         segment_height = max(
             0.06, (target_height - segment_gap * (segment_count - 1)) / segment_count
+        )
+        chart_base = Entity(
+            model="cube",
+            position=(world_x, appliance["height"] + 0.115, world_z),
+            scale=(chart_width * 1.18, 0.055, chart_depth * 1.18),
+            color=color.rgba32(12, 18, 28, 210),
+            parent=scene,
+        )
+        chart_axis = Entity(
+            model="cube",
+            position=(
+                world_x + chart_width / 2 + 0.055,
+                appliance["height"] + 0.18 + target_height / 2,
+                world_z + chart_depth / 2 + 0.055,
+            ),
+            scale=(0.035, max(0.25, target_height), 0.035),
+            color=color.rgba32(232, 239, 248, 175),
+            parent=scene,
         )
         appliance_bars = []
         for segment in range(segment_count):
             segment_ratio = segment / max(1, segment_count - 1)
             heat = min(1.0, usage_ratio * 0.65 + segment_ratio * 0.35)
             red, green, blue = heat_color(heat).rgb32
-            segment_color = color.rgba32(red, green, blue, 150)
+            segment_color = color.rgba32(red, green, blue, 210)
             segment_y = (segment + 0.5) * (segment_height + segment_gap)
             bar = Entity(
                 model="cube",
@@ -1589,11 +1239,19 @@ def run_3d_view() -> None:
             bar.appliance_data = appliance
             bars.append(bar)
             appliance_bars.append(bar)
+        value_panel = Entity(
+            model="quad",
+            position=(world_x, appliance["height"] + 0.18 + target_height + 0.39, world_z),
+            scale=(0.72, 0.24),
+            color=color.rgba32(6, 12, 20, 220),
+            billboard=True,
+            parent=scene,
+        )
         kwh_label = Text(
-            text=f"{appliance['monthly_kwh']:.1f} kWh",
+            text=chart_value_text(appliance),
             position=(world_x, appliance["height"] + 0.18 + target_height + 0.34, world_z),
             origin=(0, 0),
-            scale=0.48 if camera_state["mode"] == "walk" else 0.58,
+            scale=0.58 if camera_state["mode"] == "walk" else 0.66,
             color=color.rgb32(226, 235, 246),
             billboard=True,
             always_on_top=True,
@@ -1619,6 +1277,9 @@ def run_3d_view() -> None:
             "height_handle": height_handle,
             "label": label,
             "kwh_label": kwh_label,
+            "value_panel": value_panel,
+            "chart_base": chart_base,
+            "chart_axis": chart_axis,
             "bars": appliance_bars,
             "height": target_height,
         }
@@ -1678,7 +1339,7 @@ def run_3d_view() -> None:
             text=item["top_appliance"],
             position=(x, target_height + 0.45, z),
             origin=(0, 0),
-            scale=0.72,
+            scale=0.88,
             color=color.rgb32(255, 255, 255),
             billboard=True,
             enabled=False,
@@ -1688,7 +1349,7 @@ def run_3d_view() -> None:
             text=f"{item['monthly_kwh']:.1f} kWh",
             position=(x, target_height + 0.12, z),
             origin=(0, 0),
-            scale=0.62,
+            scale=0.74,
             color=color.rgb32(226, 235, 246),
             billboard=True,
             enabled=False,
@@ -1796,7 +1457,7 @@ def run_3d_view() -> None:
         select_appliance(appliance, room)
 
     def any_dragging() -> bool:
-        if light_marker.dragging or light_height_handle.dragging:
+        if light_controller.is_dragging():
             return True
         for view in room_views:
             if view["floor"].dragging or view["handle"].dragging:
@@ -1813,21 +1474,12 @@ def run_3d_view() -> None:
         if was_editing and not enabled:
             persist_all_layouts()
         camera_state["mode"] = "edit" if enabled else "walk"
-        info.text = (
-            "Modo edicao: L luz, PgUp/PgDn altura, Y/N/M modo textura, C/T/F/G cores/texturas."
-            if enabled
-            else "Modo passeio: mouse olha, W/A/S/D andam, E inspeciona aparelho, H graficos, L luz, Tab edita."
-        )
-        sync_hud_panels()
+        hud.set_mode(enabled)
         mouse.locked = not enabled
         mouse.visible = enabled
         for bar in bars:
             bar.collision = False
-        light_marker.enabled = enabled
-        light_marker.collision = enabled
-        light_height_handle.enabled = enabled
-        light_height_handle.collision = enabled
-        apply_scene_light()
+        light_controller.set_edit_enabled(enabled)
         for view in room_views:
             view["floor"].collision = enabled
             view["handle"].enabled = enabled
@@ -1856,6 +1508,8 @@ def run_3d_view() -> None:
             key = "l"
         if key == "tab" and not any_dragging():
             set_edit_enabled(camera_state["mode"] != "edit")
+        elif key in {"?", "f1"}:
+            hud.toggle_help()
         elif key == "c" and camera_state["mode"] == "edit":
             cycle_selected_room_color()
         elif key == "t" and camera_state["mode"] == "edit":
@@ -1893,13 +1547,13 @@ def run_3d_view() -> None:
             camera_state["charts_visible"] = not camera_state["charts_visible"]
             restore_all_charts()
         elif key == "e" and camera_state["mode"] == "walk":
-            if device_info_panel.enabled:
+            if hud.device_info_open():
                 close_device_info()
             else:
                 open_focused_device_info()
         elif camera_state["mode"] == "walk":
             if key == "escape":
-                if device_info_panel.enabled:
+                if hud.device_info_open():
                     close_device_info()
                 else:
                     quit_3d_view()
@@ -1935,7 +1589,7 @@ def run_3d_view() -> None:
                 )
                 select_room(selected_room)
         elif key == "escape":
-            if device_info_panel.enabled:
+            if hud.device_info_open():
                 close_device_info()
             else:
                 quit_3d_view()
@@ -1982,10 +1636,8 @@ def run_3d_view() -> None:
 
         update_inspect_prompt()
 
-        if light_marker.dragging:
-            move_light_from_marker()
-        if light_height_handle.dragging:
-            resize_light_from_handle()
+        if light_controller.sync_dragging() and selected["kind"] == "light":
+            select_light()
 
         if not dragging:
             pan_x = held_keys["d"] - held_keys["a"]
@@ -1997,20 +1649,7 @@ def run_3d_view() -> None:
                 aim_camera()
 
         hovered = mouse.hovered_entity
-        if light_marker.enabled:
-            if light_state["enabled"]:
-                light_marker.color = (
-                    light_marker.hover_color
-                    if hovered == light_marker
-                    else light_marker.default_color
-                )
-            else:
-                light_marker.color = light_marker.disabled_color
-            light_height_handle.color = (
-                light_height_handle.hover_color
-                if hovered == light_height_handle
-                else light_height_handle.default_color
-            )
+        light_controller.update_hover(hovered)
         for bar in bars:
             bar.color = bar.hover_color if hovered == bar else bar.default_color
         for view in room_views:
