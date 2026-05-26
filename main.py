@@ -5,8 +5,8 @@ import argparse
 from config import VIEW3D_LOG_PATH
 from data import init_db
 from support import write_view3d_error
-from tk_app import run_tk_app
-from view3d import run_3d_view
+from ui_3d import run_3d_view
+from ui_tk import run_tk_app
 
 
 def parse_args() -> argparse.Namespace:
