@@ -3,7 +3,6 @@ from __future__ import annotations
 import __main__
 import atexit
 import math
-from pathlib import Path
 
 from config import (
     LOW_LIMIT_KWH,
@@ -43,6 +42,14 @@ from data import (
     update_scene_setting,
 )
 from ui_3d.data_builder import build_visualization_data
+from ui_3d.lighting import apply_light_mode
+from ui_3d.scene_utils import (
+    blend_rgb,
+    clamp_value,
+    parse_hex_color,
+    texture_scale_for_mode,
+)
+from ui_3d.textures import set_entity_texture as apply_entity_texture
 
 
 def run_3d_view() -> None:
@@ -90,10 +97,6 @@ def run_3d_view() -> None:
     )
     window.editor_ui = Entity(parent=camera.ui, enabled=False, eternal=True)
 
-    def parse_hex_color(value: str, fallback: str) -> tuple[int, int, int]:
-        value = value if value and value.startswith("#") and len(value) == 7 else fallback
-        return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
-
     window.color = color.rgb32(
         *parse_hex_color(scene_settings.get("sky_color", DEFAULT_SKY_COLOR), DEFAULT_SKY_COLOR)
     )
@@ -110,6 +113,7 @@ def run_3d_view() -> None:
     direct_light_color = color.rgba32(255, 244, 216, 255)
     disabled_light_color = color.rgba32(0, 0, 0, 0)
     shadow_shader = lit_with_shadows_shader
+    shadow_lit_entities = []
 
     hud_left_bg = Entity(
         parent=camera.ui,
@@ -263,51 +267,13 @@ def run_3d_view() -> None:
             return color.rgb32(*parse_hex_color(value, DEFAULT_ROOM_COLOR))
         return fallback
 
-    def resolve_texture(value: str):
-        value = (value or "").strip()
-        if not value:
-            return None
-        path = Path(value).expanduser()
-        if path.is_file():
-            try:
-                return load_texture(path.name, folder=path.parent, use_cache=False)
-            except Exception:
-                return None
-        try:
-            return load_texture(value)
-        except Exception:
-            return None
-
     def set_entity_texture(entity, value: str) -> None:
-        value = (value or "").strip()
-        current_scale = tuple(entity.texture_scale)
-        if value in failed_textures:
-            entity.texture = None
-            return
-        texture = resolve_texture(value)
-        if value and texture is None:
-            failed_textures.add(value)
-            entity.texture = None
-            return
-        try:
-            entity.texture = texture
-            if texture is not None:
-                entity.texture_scale = current_scale
-        except Exception:
-            if value:
-                failed_textures.add(value)
-            entity.texture = None
+        apply_entity_texture(entity, value, load_texture, failed_textures)
 
     def enable_scene_lighting(entity) -> None:
+        shadow_lit_entities.append(entity)
         entity.shader = shadow_shader
         entity.set_shader_input("shadow_color", color.rgba32(24, 28, 34, 115))
-
-    def texture_scale_for_mode(
-        texture_mode: str, repeat_scale: tuple[float, float]
-    ) -> tuple[float, float]:
-        if texture_mode == "stretch":
-            return (1, 1)
-        return repeat_scale
 
     def rooms_overlap(first: dict, second: dict, padding: float = ROOM_GAP) -> bool:
         return (
@@ -483,10 +449,6 @@ def run_3d_view() -> None:
             aim_walk_camera()
 
     aim_camera()
-
-    def blend_rgb(start: tuple[int, int, int], end: tuple[int, int, int], amount: float):
-        amount = max(0.0, min(1.0, amount))
-        return tuple(round(start[index] + (end[index] - start[index]) * amount) for index in range(3))
 
     def heat_color(amount: float):
         if amount < 0.5:
@@ -708,9 +670,6 @@ def run_3d_view() -> None:
         inspect_prompt_bg.enabled = show_prompt
         inspect_prompt_text.enabled = show_prompt
 
-    def clamp_value(value: float, minimum: float, maximum: float) -> float:
-        return max(minimum, min(maximum, value))
-
     def light_bounds() -> tuple[float, float, float, float]:
         reach = max(scene_frame["width"], scene_frame["depth"])
         return (
@@ -726,17 +685,18 @@ def run_3d_view() -> None:
         light_state["z"] = clamp_value(light_state["z"], min_z, max_z)
         light_state["y"] = clamp_value(light_state["y"], 0.6, 8.0)
         light_enabled = light_state["enabled"]
-        source_light.enabled = light_enabled
-        sun.enabled = light_enabled
-        ambient_light.color = (
-            ambient_with_shadows if light_enabled else ambient_without_shadows
+        apply_light_mode(
+            light_enabled=light_enabled,
+            ambient_light=ambient_light,
+            ambient_with_shadows=ambient_with_shadows,
+            ambient_without_shadows=ambient_without_shadows,
+            source_light=source_light,
+            sun=sun,
+            direct_light_color=direct_light_color,
+            disabled_light_color=disabled_light_color,
+            shadow_lit_entities=shadow_lit_entities,
+            shadow_shader=shadow_shader,
         )
-        source_light.color = direct_light_color if light_enabled else disabled_light_color
-        sun.color = direct_light_color if light_enabled else disabled_light_color
-        try:
-            sun.shadows = light_enabled
-        except Exception:
-            pass
         source_light.position = (light_state["x"], light_state["y"], light_state["z"])
         sun.position = (light_state["x"], light_state["y"], light_state["z"])
         light_marker.position = (light_state["x"], light_state["y"], light_state["z"])
