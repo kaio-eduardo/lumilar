@@ -8,6 +8,7 @@ from config import (
     DAYS_PER_MONTH,
     DB_PATH,
     DEFAULT_APPLIANCE_SIZE,
+    DEFAULT_APPLIANCE_HEIGHT,
     DEFAULT_MAIN_FLOOR_TEXTURE,
     DEFAULT_ROOM_COLOR,
     DEFAULT_ROOM_DEPTH,
@@ -16,6 +17,7 @@ from config import (
     DEFAULT_SKY_COLOR,
     DEFAULT_ROOM_WIDTH,
     LOW_LIMIT_KWH,
+    MAX_APPLIANCE_HEIGHT,
     MAX_APPLIANCE_SIZE,
     MEDIUM_LIMIT_KWH,
     MIN_APPLIANCE_SIZE,
@@ -78,6 +80,16 @@ def ensure_appliance_layout_columns(conn: sqlite3.Connection) -> None:
     for column in ("x", "z", "size"):
         if column not in existing_columns:
             conn.execute(f"ALTER TABLE appliances ADD COLUMN {column} REAL")
+    if "width" not in existing_columns:
+        conn.execute("ALTER TABLE appliances ADD COLUMN width REAL")
+    if "depth" not in existing_columns:
+        conn.execute("ALTER TABLE appliances ADD COLUMN depth REAL")
+    if "height" not in existing_columns:
+        conn.execute("ALTER TABLE appliances ADD COLUMN height REAL")
+    if "color" not in existing_columns:
+        conn.execute("ALTER TABLE appliances ADD COLUMN color TEXT")
+    if "side_texture" not in existing_columns:
+        conn.execute("ALTER TABLE appliances ADD COLUMN side_texture TEXT")
 
 
 def ensure_scene_settings(conn: sqlite3.Connection) -> None:
@@ -142,7 +154,9 @@ def assign_missing_room_layouts(conn: sqlite3.Connection) -> None:
         )
 
 
-def default_appliance_layouts(count: int, room_width: float, room_depth: float) -> list[tuple[float, float, float]]:
+def default_appliance_layouts(
+    count: int, room_width: float, room_depth: float
+) -> list[tuple[float, float, float, float, float]]:
     if count <= 0:
         return []
 
@@ -156,7 +170,15 @@ def default_appliance_layouts(count: int, room_width: float, room_depth: float) 
         column = index % columns
         x = 0.0 if columns == 1 else -usable_width / 2 + usable_width * column / (columns - 1)
         z = 0.0 if rows == 1 else -usable_depth / 2 + usable_depth * row / (rows - 1)
-        layouts.append((x, z, DEFAULT_APPLIANCE_SIZE))
+        layouts.append(
+            (
+                x,
+                z,
+                DEFAULT_APPLIANCE_SIZE,
+                DEFAULT_APPLIANCE_SIZE,
+                DEFAULT_APPLIANCE_HEIGHT,
+            )
+        )
     return layouts
 
 
@@ -165,7 +187,7 @@ def assign_missing_appliance_layouts(conn: sqlite3.Connection) -> None:
     for room_id, room_width, room_depth in rooms:
         appliances = conn.execute(
             """
-            SELECT id, x, z, size
+            SELECT id, x, z, size, width, depth, height
             FROM appliances
             WHERE room_id = ?
             ORDER BY id
@@ -174,19 +196,31 @@ def assign_missing_appliance_layouts(conn: sqlite3.Connection) -> None:
         ).fetchall()
         defaults = default_appliance_layouts(len(appliances), float(room_width), float(room_depth))
         for index, appliance in enumerate(appliances):
-            appliance_id, x, z, size = appliance
-            if None not in (x, z, size):
+            appliance_id, x, z, size, width, depth, height = appliance
+            if None not in (x, z, width, depth, height):
                 continue
-            default_x, default_z, default_size = defaults[index]
+            default_x, default_z, default_width, _default_depth, default_height = defaults[index]
+            legacy_size = float(size) if size is not None else DEFAULT_APPLIANCE_SIZE
             conn.execute(
                 """
                 UPDATE appliances
                 SET x = COALESCE(x, ?),
                     z = COALESCE(z, ?),
-                    size = COALESCE(size, ?)
+                    size = COALESCE(size, ?),
+                    width = COALESCE(width, ?),
+                    depth = COALESCE(depth, ?),
+                    height = COALESCE(height, ?)
                 WHERE id = ?
                 """,
-                (default_x, default_z, default_size, appliance_id),
+                (
+                    default_x,
+                    default_z,
+                    default_width,
+                    legacy_size,
+                    legacy_size,
+                    default_height,
+                    appliance_id,
+                ),
             )
 
 
@@ -288,19 +322,49 @@ def update_scene_setting(key: str, value: str) -> None:
         )
 
 
-def update_appliance_layout(appliance_id: int, x: float, z: float, size: float) -> None:
-    if size < MIN_APPLIANCE_SIZE:
-        raise ValueError(f"O tamanho deve ser pelo menos {MIN_APPLIANCE_SIZE:.2f}.")
-    if size > MAX_APPLIANCE_SIZE:
-        raise ValueError(f"O tamanho deve ser no maximo {MAX_APPLIANCE_SIZE:.2f}.")
+def update_appliance_layout(
+    appliance_id: int,
+    x: float,
+    z: float,
+    width: float,
+    depth: float,
+    height: float,
+) -> None:
+    for label, value, maximum in (
+        ("largura", width, MAX_APPLIANCE_SIZE),
+        ("comprimento", depth, MAX_APPLIANCE_SIZE),
+        ("altura", height, MAX_APPLIANCE_HEIGHT),
+    ):
+        if value < MIN_APPLIANCE_SIZE:
+            raise ValueError(f"A {label} deve ser pelo menos {MIN_APPLIANCE_SIZE:.2f} m.")
+        if value > maximum:
+            raise ValueError(f"A {label} deve ser no maximo {maximum:.2f} m.")
     with closing(get_connection()) as conn, conn:
         conn.execute(
             """
             UPDATE appliances
-            SET x = ?, z = ?, size = ?
+            SET x = ?, z = ?, size = ?, width = ?, depth = ?, height = ?
             WHERE id = ?
             """,
-            (x, z, size, appliance_id),
+            (x, z, max(width, depth), width, depth, height, appliance_id),
+        )
+
+
+def update_appliance_style(
+    appliance_id: int, appliance_color: str, side_texture: str
+) -> None:
+    if appliance_color and (
+        not appliance_color.startswith("#") or len(appliance_color) != 7
+    ):
+        raise ValueError("A cor do aparelho deve estar no formato #RRGGBB.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """
+            UPDATE appliances
+            SET color = ?, side_texture = ?
+            WHERE id = ?
+            """,
+            (appliance_color, side_texture.strip(), appliance_id),
         )
 
 
@@ -339,15 +403,23 @@ def add_appliance(
             "SELECT COUNT(*) FROM appliances WHERE room_id = ?", (room_id,)
         ).fetchone()[0]
         if room:
-            default_x, default_z, default_size = default_appliance_layouts(
+            default_x, default_z, default_width, default_depth, default_height = default_appliance_layouts(
                 count + 1, float(room[0]), float(room[1])
             )[-1]
         else:
-            default_x, default_z, default_size = (0.0, 0.0, DEFAULT_APPLIANCE_SIZE)
+            default_x, default_z, default_width, default_depth, default_height = (
+                0.0,
+                0.0,
+                DEFAULT_APPLIANCE_SIZE,
+                DEFAULT_APPLIANCE_SIZE,
+                DEFAULT_APPLIANCE_HEIGHT,
+            )
         conn.execute(
             """
-            INSERT INTO appliances (room_id, name, power_watts, hours_per_day, x, z, size)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO appliances (
+                room_id, name, power_watts, hours_per_day, x, z, size, width, depth, height, color, side_texture
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 room_id,
@@ -356,7 +428,12 @@ def add_appliance(
                 hours_per_day,
                 default_x,
                 default_z,
-                default_size,
+                max(default_width, default_depth),
+                default_width,
+                default_depth,
+                default_height,
+                "",
+                "",
             ),
         )
 
@@ -403,7 +480,12 @@ def fetch_appliances() -> list[dict]:
                 appliances.hours_per_day,
                 appliances.x,
                 appliances.z,
-                appliances.size
+                appliances.size,
+                appliances.width,
+                appliances.depth,
+                appliances.height,
+                appliances.color,
+                appliances.side_texture
             FROM appliances
             JOIN rooms ON rooms.id = appliances.room_id
             ORDER BY rooms.name, appliances.name
@@ -420,7 +502,12 @@ def fetch_appliances() -> list[dict]:
             "hours_per_day": row[5],
             "x": float(row[6]),
             "z": float(row[7]),
-            "size": float(row[8]),
+            "size": float(row[8] or DEFAULT_APPLIANCE_SIZE),
+            "width": float(row[9] or row[8] or DEFAULT_APPLIANCE_SIZE),
+            "depth": float(row[10] or row[8] or DEFAULT_APPLIANCE_SIZE),
+            "height": float(row[11] or DEFAULT_APPLIANCE_HEIGHT),
+            "color": row[12] or "",
+            "side_texture": row[13] or "",
             "monthly_kwh": monthly_kwh(row[4], row[5]),
         }
         for row in rows
