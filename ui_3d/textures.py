@@ -34,6 +34,7 @@ def set_entity_texture(entity, value: str, load_texture: Callable, failed_textur
     try:
         entity.texture = texture
         if texture is not None:
+            texture.repeat = True
             entity.texture_scale = current_scale
     except Exception:
         if value:

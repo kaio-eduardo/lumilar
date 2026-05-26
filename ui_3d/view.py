@@ -20,7 +20,6 @@ from config import (
     DEFAULT_ROOM_TEXTURE,
     DEFAULT_TEXTURE_MODE,
     DEFAULT_SKY_COLOR,
-    ROOM_GAP,
     ROOM_BOUNDARY_PADDING,
     SKY_COLOR_PRESETS,
     TEXTURE_PRESETS,
@@ -61,6 +60,7 @@ def run_3d_view() -> None:
             DirectionalLight,
             Draggable,
             Entity,
+            Mesh,
             Text,
             Ursina,
             Vec3,
@@ -256,6 +256,7 @@ def run_3d_view() -> None:
         "#a98bd1",
     )
     texture_palette = TEXTURE_PRESETS
+    texture_modes = ("repeat", "stretch")
     sky_color_palette = SKY_COLOR_PRESETS
     walk_mouse_sensitivity = 70.0
     failed_textures = set()
@@ -272,52 +273,99 @@ def run_3d_view() -> None:
     def set_entity_texture(entity, value: str) -> None:
         apply_entity_texture(entity, value, load_texture, failed_textures)
 
+    def normalize_texture_mode(value: str | None) -> str:
+        value = (value or DEFAULT_TEXTURE_MODE).strip().lower()
+        return value if value in texture_modes else DEFAULT_TEXTURE_MODE
+
+    def room_texture_repeat_scale(room: dict) -> tuple[float, float]:
+        return (max(1, round(room["width"])), max(1, round(room["depth"])))
+
+    def room_floor_model(room: dict):
+        u_scale, v_scale = (
+            (1, 1)
+            if normalize_texture_mode(room.get("floor_texture_mode")) == "stretch"
+            else room_texture_repeat_scale(room)
+        )
+        vertices = [
+            (-0.5, 0.5, -0.5),
+            (-0.5, 0.5, 0.5),
+            (0.5, 0.5, 0.5),
+            (0.5, 0.5, -0.5),
+            (-0.5, -0.5, -0.5),
+            (0.5, -0.5, -0.5),
+            (0.5, -0.5, 0.5),
+            (-0.5, -0.5, 0.5),
+            (-0.5, -0.5, 0.5),
+            (0.5, -0.5, 0.5),
+            (0.5, 0.5, 0.5),
+            (-0.5, 0.5, 0.5),
+            (0.5, -0.5, -0.5),
+            (-0.5, -0.5, -0.5),
+            (-0.5, 0.5, -0.5),
+            (0.5, 0.5, -0.5),
+            (-0.5, -0.5, -0.5),
+            (-0.5, -0.5, 0.5),
+            (-0.5, 0.5, 0.5),
+            (-0.5, 0.5, -0.5),
+            (0.5, -0.5, 0.5),
+            (0.5, -0.5, -0.5),
+            (0.5, 0.5, -0.5),
+            (0.5, 0.5, 0.5),
+        ]
+        triangles = [
+            (0, 1, 2),
+            (0, 2, 3),
+            (4, 5, 6),
+            (4, 6, 7),
+            (8, 9, 10),
+            (8, 10, 11),
+            (12, 13, 14),
+            (12, 14, 15),
+            (16, 17, 18),
+            (16, 18, 19),
+            (20, 21, 22),
+            (20, 22, 23),
+        ]
+        uvs = [
+            (0, 0),
+            (0, v_scale),
+            (u_scale, v_scale),
+            (u_scale, 0),
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+        ]
+        normals = (
+            [(0, 1, 0)] * 4
+            + [(0, -1, 0)] * 4
+            + [(0, 0, 1)] * 4
+            + [(0, 0, -1)] * 4
+            + [(-1, 0, 0)] * 4
+            + [(1, 0, 0)] * 4
+        )
+        return Mesh(vertices=vertices, triangles=triangles, uvs=uvs, normals=normals)
+
     def enable_scene_lighting(entity) -> None:
         shadow_lit_entities.append(entity)
         entity.shader = shadow_shader
         entity.set_shader_input("shadow_color", color.rgba32(24, 28, 34, 115))
-
-    def rooms_overlap(first: dict, second: dict, padding: float = ROOM_GAP) -> bool:
-        return (
-            first["x"] - first["width"] / 2 < second["x"] + second["width"] / 2 + padding
-            and first["x"] + first["width"] / 2 > second["x"] - second["width"] / 2 - padding
-            and first["z"] - first["depth"] / 2 < second["z"] + second["depth"] / 2 + padding
-            and first["z"] + first["depth"] / 2 > second["z"] - second["depth"] / 2 - padding
-        )
-
-    def any_room_overlaps() -> bool:
-        for index, room in enumerate(data):
-            for other in data[index + 1 :]:
-                if rooms_overlap(room, other, padding=0.08):
-                    return True
-        return False
-
-    def pack_rooms_without_overlap() -> None:
-        if not any_room_overlaps():
-            return
-        old_center_x = sum(room["x"] for room in data) / len(data)
-        old_center_z = sum(room["z"] for room in data) / len(data)
-        max_row_width = max(8.0, math.sqrt(sum(room["width"] * room["depth"] for room in data)) * 1.8)
-        cursor_x = 0.0
-        cursor_z = 0.0
-        row_depth = 0.0
-        for room in sorted(data, key=lambda item: item["room_id"]):
-            if cursor_x > 0 and cursor_x + room["width"] > max_row_width:
-                cursor_x = 0.0
-                cursor_z += row_depth + ROOM_GAP
-                row_depth = 0.0
-            room["x"] = cursor_x + room["width"] / 2
-            room["z"] = cursor_z + room["depth"] / 2
-            cursor_x += room["width"] + ROOM_GAP
-            row_depth = max(row_depth, room["depth"])
-        new_center_x = sum(room["x"] for room in data) / len(data)
-        new_center_z = sum(room["z"] for room in data) / len(data)
-        for room in data:
-            room["x"] += old_center_x - new_center_x
-            room["z"] += old_center_z - new_center_z
-            update_room_layout(room["room_id"], room["x"], room["z"], room["width"], room["depth"])
-
-    pack_rooms_without_overlap()
 
     min_x = min(item["x"] - item["width"] / 2 for item in data)
     max_x = max(item["x"] + item["width"] / 2 for item in data)
@@ -537,6 +585,15 @@ def run_3d_view() -> None:
 
     def select_room(item: dict) -> None:
         appliance_lines = item["appliances"] or ["Sem eletrodomesticos cadastrados."]
+        item["floor_texture_mode"] = normalize_texture_mode(
+            item.get("floor_texture_mode")
+        )
+        view = next(
+            (view for view in room_views if view["data"]["room_id"] == item["room_id"]),
+            None,
+        )
+        if view:
+            apply_room_texture(view)
         selected["kind"] = "room"
         selected["view"] = item
         detail.text = (
@@ -548,12 +605,15 @@ def run_3d_view() -> None:
             f"Tamanho: {item['width']:.2f} x {item['depth']:.2f} m\n\n"
             f"Cor: {item.get('color', DEFAULT_ROOM_COLOR)}\n"
             f"Textura: {item.get('floor_texture') or 'sem textura'}\n"
-            f"Modo textura: {item.get('floor_texture_mode', DEFAULT_TEXTURE_MODE)}\n\n"
+            f"Modo textura: {item['floor_texture_mode']}\n\n"
             + "\n".join(appliance_lines[:8])
         )
         sync_hud_panels()
 
     def select_appliance(appliance: dict, room: dict) -> None:
+        appliance["side_texture_mode"] = normalize_texture_mode(
+            appliance.get("side_texture_mode")
+        )
         selected["kind"] = "appliance"
         selected["view"] = appliance
         detail.text = (
@@ -566,7 +626,7 @@ def run_3d_view() -> None:
             f"Dims: {appliance['width']:.2f} x {appliance['depth']:.2f} x {appliance['height']:.2f} m\n"
             f"Cor: {appliance.get('color') or 'consumo'}\n"
             f"Textura: {appliance.get('side_texture') or 'sem textura'}\n"
-            f"Modo textura: {appliance.get('side_texture_mode', DEFAULT_TEXTURE_MODE)}"
+            f"Modo textura: {appliance['side_texture_mode']}"
         )
         sync_hud_panels()
 
@@ -776,11 +836,10 @@ def run_3d_view() -> None:
     def save_before_process_exit() -> None:
         if save_state["exiting"]:
             return
-        save_state["exiting"] = True
         try:
             persist_all_layouts()
-        except Exception:
-            pass
+        finally:
+            save_state["exiting"] = True
 
     def save_and_user_exit() -> None:
         save_before_process_exit()
@@ -1033,8 +1092,8 @@ def run_3d_view() -> None:
 
     def quit_3d_view() -> None:
         if not save_state["exiting"]:
-            save_state["exiting"] = True
             persist_all_layouts()
+            save_state["exiting"] = True
         application.quit()
 
     def apply_appliance_style(view: dict) -> None:
@@ -1046,8 +1105,11 @@ def run_3d_view() -> None:
         entity.hover_color = brighten(entity.default_color, 38)
         entity.color = entity.default_color
         set_entity_texture(entity, appliance.get("side_texture", ""))
+        appliance["side_texture_mode"] = normalize_texture_mode(
+            appliance.get("side_texture_mode")
+        )
         entity.texture_scale = texture_scale_for_mode(
-            appliance.get("side_texture_mode", DEFAULT_TEXTURE_MODE),
+            appliance["side_texture_mode"],
             (
                 max(1, round(appliance["width"] * 2)),
                 max(1, round(appliance["height"] * 2)),
@@ -1063,16 +1125,21 @@ def run_3d_view() -> None:
     def apply_room_texture(view: dict) -> None:
         room = view["data"]
         floor = view["floor"]
-        set_entity_texture(floor, room.get("floor_texture", DEFAULT_ROOM_TEXTURE))
-        floor.texture_scale = texture_scale_for_mode(
-            room.get("floor_texture_mode", DEFAULT_TEXTURE_MODE),
-            (max(1, round(room["width"])), max(1, round(room["depth"]))),
+        room["floor_texture_mode"] = normalize_texture_mode(
+            room.get("floor_texture_mode")
         )
+        floor.model = room_floor_model(room)
+        floor.double_sided = True
+        set_entity_texture(floor, room.get("floor_texture", DEFAULT_ROOM_TEXTURE))
+        floor.texture_scale = (1, 1)
 
     def apply_main_floor_texture() -> None:
         set_entity_texture(base, scene_settings.get("main_floor_texture", DEFAULT_MAIN_FLOOR_TEXTURE))
+        scene_settings["main_floor_texture_mode"] = normalize_texture_mode(
+            scene_settings.get("main_floor_texture_mode")
+        )
         base.texture_scale = texture_scale_for_mode(
-            scene_settings.get("main_floor_texture_mode", DEFAULT_TEXTURE_MODE),
+            scene_settings["main_floor_texture_mode"],
             (
                 max(1, round(scene_frame["width"])),
                 max(1, round(scene_frame["depth"])),
@@ -1137,7 +1204,7 @@ def run_3d_view() -> None:
             return
         room = view["data"]
         room["floor_texture_mode"] = cycle_value(
-            room.get("floor_texture_mode", DEFAULT_TEXTURE_MODE), ("repeat", "stretch")
+            normalize_texture_mode(room.get("floor_texture_mode")), texture_modes
         )
         update_room_texture_mode(room["room_id"], room["floor_texture_mode"])
         apply_room_texture(view)
@@ -1191,8 +1258,8 @@ def run_3d_view() -> None:
             return
         appliance = view["data"]
         appliance["side_texture_mode"] = cycle_value(
-            appliance.get("side_texture_mode", DEFAULT_TEXTURE_MODE),
-            ("repeat", "stretch"),
+            normalize_texture_mode(appliance.get("side_texture_mode")),
+            texture_modes,
         )
         update_appliance_style(
             appliance["id"],
@@ -1213,8 +1280,8 @@ def run_3d_view() -> None:
 
     def cycle_main_floor_texture_mode() -> None:
         scene_settings["main_floor_texture_mode"] = cycle_value(
-            scene_settings.get("main_floor_texture_mode", DEFAULT_TEXTURE_MODE),
-            ("repeat", "stretch"),
+            normalize_texture_mode(scene_settings.get("main_floor_texture_mode")),
+            texture_modes,
         )
         update_scene_setting("main_floor_texture_mode", scene_settings["main_floor_texture_mode"])
         apply_main_floor_texture()
@@ -1268,10 +1335,12 @@ def run_3d_view() -> None:
         floor = view["floor"]
         floor.position = (room["x"], -0.05, room["z"])
         floor.scale = (room["width"], 0.1, room["depth"])
-        floor.texture_scale = texture_scale_for_mode(
-            room.get("floor_texture_mode", DEFAULT_TEXTURE_MODE),
-            (max(1, round(room["width"])), max(1, round(room["depth"]))),
+        room["floor_texture_mode"] = normalize_texture_mode(
+            room.get("floor_texture_mode")
         )
+        floor.model = room_floor_model(room)
+        floor.double_sided = True
+        floor.texture_scale = (1, 1)
         view["handle"].position = (
             room["x"] + room["width"] / 2,
             0.16,
@@ -1573,11 +1642,12 @@ def run_3d_view() -> None:
         target_height = float(normalized[index])
 
         floor = Draggable(
-            model="cube",
+            model=room_floor_model(item),
             position=(x, -0.05, z),
             scale=(room_width, 0.1, room_depth),
             color=room_floor_color(item),
-            texture_scale=(max(1, round(room_width)), max(1, round(room_depth))),
+            texture_scale=(1, 1),
+            double_sided=True,
             collider="box",
             parent=scene,
             plane_direction=(0, 1, 0),
