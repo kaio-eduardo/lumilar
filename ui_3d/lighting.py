@@ -13,6 +13,7 @@ def apply_light_mode(
     disabled_light_color,
     shadow_lit_entities: list,
     shadow_shader,
+    no_shadow_shader,
 ) -> None:
     source_light.enabled = light_enabled
     sun.enabled = light_enabled
@@ -26,4 +27,4 @@ def apply_light_mode(
     except Exception:
         pass
     for lit_entity in shadow_lit_entities:
-        lit_entity.shader = shadow_shader if light_enabled else None
+        lit_entity.shader = shadow_shader if light_enabled else no_shadow_shader

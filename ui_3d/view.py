@@ -76,7 +76,7 @@ def run_3d_view() -> None:
             time,
             window,
         )
-        from ursina.shaders import lit_with_shadows_shader
+        from ursina.shaders import lit_with_shadows_shader, unlit_shader
     except ImportError as exc:
         missing = str(exc).split("'")[-2] if "'" in str(exc) else "ursina/numpy"
         print(
@@ -113,7 +113,9 @@ def run_3d_view() -> None:
     direct_light_color = color.rgba32(255, 244, 216, 255)
     disabled_light_color = color.rgba32(0, 0, 0, 0)
     shadow_shader = lit_with_shadows_shader
+    no_shadow_shader = unlit_shader
     shadow_lit_entities = []
+    light_height_handle_offset = 0.62
 
     hud_left_bg = Entity(
         parent=camera.ui,
@@ -401,14 +403,18 @@ def run_3d_view() -> None:
 
     light_height_handle = Draggable(
         model="cube",
-        position=(light_state["x"], light_state["y"] + 0.45, light_state["z"]),
-        scale=(0.28, 0.28, 0.28),
+        position=(
+            light_state["x"] + light_height_handle_offset,
+            light_state["y"] + 0.35,
+            light_state["z"] + light_height_handle_offset,
+        ),
+        scale=(0.18, 0.18, 0.18),
         color=color.rgb32(255, 244, 170),
         collider="box",
         parent=scene,
         plane_direction=(0, 0, 1),
         lock=(1, 0, 1),
-        step=(0, 0.05, 0),
+        step=(0, 0.10, 0),
         enabled=False,
     )
     light_height_handle.default_color = color.rgb32(255, 244, 170)
@@ -696,14 +702,15 @@ def run_3d_view() -> None:
             disabled_light_color=disabled_light_color,
             shadow_lit_entities=shadow_lit_entities,
             shadow_shader=shadow_shader,
+            no_shadow_shader=no_shadow_shader,
         )
         source_light.position = (light_state["x"], light_state["y"], light_state["z"])
         sun.position = (light_state["x"], light_state["y"], light_state["z"])
         light_marker.position = (light_state["x"], light_state["y"], light_state["z"])
         light_height_handle.position = (
-            light_state["x"],
-            light_state["y"] + 0.45,
-            light_state["z"],
+            light_state["x"] + light_height_handle_offset,
+            light_state["y"] + 0.35,
+            light_state["z"] + light_height_handle_offset,
         )
         light_marker.color = (
             light_marker.default_color if light_enabled else light_marker.disabled_color
@@ -733,7 +740,7 @@ def run_3d_view() -> None:
             "Luz da cena\n"
             f"Estado: {'ligada' if light_state['enabled'] else 'desligada'}\n"
             f"Origem: X {light_state['x']:.2f}, Y {light_state['y']:.2f}, Z {light_state['z']:.2f}\n"
-            "Arraste a esfera para X/Z e o cubo para altura."
+            "Arraste a esfera para X/Z e o cubo deslocado para altura."
         )
         sync_hud_panels()
 
@@ -745,7 +752,7 @@ def run_3d_view() -> None:
             select_light()
 
     def resize_light_from_handle() -> None:
-        light_state["y"] = light_height_handle.y - 0.45
+        light_state["y"] = light_height_handle.y - 0.35
         apply_scene_light()
         if selected["kind"] == "light":
             select_light()
